@@ -149,16 +149,11 @@ function script({rules,lines,doc,open},speed,tweak){
     snap('css',put(base),.6,false);
     for(const a of rules)if(a.sel.startsWith('@keyframes')&&r.text.includes(a.sel.split(/\s+/)[1]))typeRule(a);
   }
-  const matches=(el,r)=>{if(r.sel[0]==='@')return false;try{return el.matches(r.sel.replace(/::?(before|after|hover|focus|active)\b/g,'')||'*')}catch{return false}};
-  const global=r=>/^(\*|body|html|:root|@import|@font)/.test(r.sel);
-  typeHtml('<!DOCTYPE html>\n<html>\n');typeHtml(open);
-  let pending=[];
-  const styleNow=()=>{if(!pending.length)return;
-    rules.filter(global).forEach(typeRule);
-    for(const el of pending)rules.filter(r=>matches(el,r)).forEach(typeRule);
-    pending=[];};
-  for(const l of lines){typeHtml(l.s);if(l.el){pending.push(l.el,...l.el.querySelectorAll(l.el.children.length&&!l.s.includes('</')?':not(*)':'*'));if(pending.length>=2)styleNow()}}
-  typeHtml('</body>\n</html>');styleNow();rules.forEach(typeRule);
+    typeHtml('<!DOCTYPE html>\n<html>\n');typeHtml(open);
+  for(const l of lines)typeHtml(l.s);                 // the whole HTML first...
+  typeHtml('</body>\n</html>');
+  snap('html',steps.at(-1).line,.8,false);               // a short pause, then switch to the CSS tab
+  rules.forEach(typeRule);                               // ...then all the CSS
   snap('css',steps.at(-1).line,5,false);
   return steps;
 }
@@ -218,6 +213,7 @@ function layoutLine(line,file,sel,maxW){
       rows[rows.length-1].push({t:t.slice(0,n),c:p.c,sel:p.sel,x});rows.push([]);x=ind;t=t.slice(n)}}
   r={rows,endX:x,endRow:rows.length-1};if(LCACHE.size>3000)LCACHE.clear();LCACHE.set(key,r);return r;
 }
+let SCR={html:0,css:0},LAST=0;
 function draw(s,t){
   g.setTransform(cv.width/1920,0,0,cv.width/1920,0,0);g.textBaseline='middle';
   box(0,0,1920,1080,'#1e1e1e');box(0,0,1920,38,'#323233');
@@ -231,16 +227,21 @@ function draw(s,t){
     if(on){box(tx,38,TWd-2,42,'#1e1e1e');box(tx,38,TWd-2,2,'#007acc')}
     text(n,tx+14,60,on?'#fff':'#aaa')});
   const all=(s.file==='html'?s.html:s.css).split('\n'),gx=CX+12,cx=gx+Math.round(FSZ*2.3),maxW=1050-cx,base=80+Math.round(LH*.62);
-  const cnt=all.map(l=>layoutLine(l,s.file,'',maxW).rows.length),sum=cnt.reduce((a,b)=>a+b,0);
-  let first=0;if(sum>rows){let used=cnt[Math.min(s.line,all.length-1)]||1;first=Math.min(s.line,all.length-1);const budget=rows-4;while(first>0&&used+cnt[first-1]<=budget){first--;used+=cnt[first]}}
+  const Ls=all.map((l,i)=>layoutLine(l,s.file,i===s.line?s.sel:'',maxW));
+  let acc=0;const start=Ls.map(L=>{const a=acc;acc+=L.rows.length;return a});
+  const cl=Math.max(0,Math.min(s.line,all.length-1)),curRow=(start[cl]||0)+(Ls[cl]?Ls[cl].endRow:0);
+  const dtt=Math.min(.1,Math.max(0,t-LAST));LAST=t;
+  let sc=SCR[s.file]||0;
+  const tgt=Math.max(0,Math.min(Math.max(sc,curRow+1-(rows-1)),curRow));   // stay put until the cursor reaches the bottom, then follow it
+  sc+=(tgt-sc)*(1-Math.exp(-dtt*16));if(Math.abs(tgt-sc)<.01)sc=tgt;SCR[s.file]=sc;
   g.save();g.beginPath();g.rect(CX,80,PWd,972);g.clip();
-  let ry=0;
-  for(let i=first;i<all.length&&ry<rows+1;i++){
-    const L=layoutLine(all[i],s.file,i===s.line?s.sel:'',maxW);
+  for(let i=0;i<all.length;i++){
+    const L=Ls[i],ry=start[i]-sc;
+    if(ry>rows+1)break;if(ry+L.rows.length<-1)continue;
     text(String(i+1).padStart(3),gx,base+ry*LH,'#7d8590',MONO);
     L.rows.forEach((row,ri)=>{const y=base+(ry+ri)*LH;row.forEach(tk=>{if(tk.sel){g.font=MONO;box(cx+tk.x,y-LH*.48,g.measureText(tk.t).width,LH*.96,'#264f78')}text(tk.t,cx+tk.x,y,tk.c,MONO)})});
     if(i===s.line&&(s.key||t%1<.6))box(cx+L.endX+1,base+(ry+L.endRow)*LH-LH*.44,3,LH*.88,'#fff');
-    ry+=L.rows.length}
+  }
   g.restore();
   box(1060,38,860,82,'#252526');box(1060,38,200,42,'#1e1e1e');text('◉ Live Preview',1076,60);text('← → ⟳   http://127.0.0.1:5500/index.html',1076,100);
   box(1060,120,860,932,'#fff');if(img)g.drawImage(img,1060,120,860,932);
@@ -256,7 +257,7 @@ $('go').onclick=async()=>{
   const total=steps.reduce((a,s)=>a+s.d,0);
   setSize(+$('tsz').value||1.6);
   cv.width=+$('res').value;cv.height=cv.width*9/16;
-  $('go').disabled=true;$('save').disabled=true;$('stop').disabled=false;stopNow=false;img=null;domKey='';busy=false;window.VSVid&&VSVid.recording(true);$('pbar').style.width='0%';
+  $('go').disabled=true;$('save').disabled=true;$('stop').disabled=false;stopNow=false;img=null;domKey='';busy=false;SCR={html:0,css:0};LAST=0;window.VSVid&&VSVid.recording(true);$('pbar').style.width='0%';
   const ac=new AudioContext(),out=ac.createMediaStreamDestination();await ac.resume();
   const silent=ac.createConstantSource();silent.offset.value=0;silent.connect(out);silent.start();
   const noise=ac.createBuffer(1,ac.sampleRate*.03,ac.sampleRate),n=noise.getChannelData(0);
