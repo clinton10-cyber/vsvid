@@ -56,6 +56,7 @@ h1 { color: white; font-size: 34px; margin: 0 0 12px; }
   <div class="grid">
     <label>Typing speed <select id="speed"><option value="25">Slow</option><option value="50" selected>Normal</option><option value="100">Fast</option><option value="220">Very fast</option></select></label>
     <label>Value tweaking <select id="tweak"><option value="0">Off</option><option value="0.2">A little</option><option value="0.45" selected>Often</option><option value="1">Every number</option></select></label>
+    <label>Text size <select id="tsz"><option value="1.6" selected>Large (easy to read)</option><option value="1.3">Medium</option><option value="1">Small</option></select></label>
     <label>Quality <select id="res"><option value="1280">720p</option><option value="1920">1080p (strong device)</option></select></label>
     <label>Ending logo (optional video or image) <input id="logo" type="file" accept="video/*,image/*"></label>
   </div>
@@ -184,9 +185,10 @@ function renderPreview(s,t){
 }
 
 /* ---------- draw the editor ---------- */
-const MONO='17px Consolas,Menlo,monospace';
+let TS=1.6,MONO='27px Consolas,Menlo,"Droid Sans Mono",monospace',UI='20px sans-serif';
+const setSize=k=>{TS=k;MONO=Math.round(17*k)+'px Consolas,Menlo,"Droid Sans Mono",monospace';UI=Math.round(17*Math.min(k,1.25))+'px sans-serif'};
 function box(x,y,w,h,c){g.fillStyle=c;g.fillRect(x,y,w,h)}
-function text(s,x,y,c='#ccc',f='17px sans-serif'){g.fillStyle=c;g.font=f;g.fillText(s,x,y);return x+g.measureText(s).width}
+function text(s,x,y,c='#ddd',f=UI){g.fillStyle=c;g.font=f;g.fillText(s,x,y);return x+g.measureText(s).width}
 function colored(line,file,x,y){
   const re=file==='html'?/(<\/?!?[\w-]*|\/?>)|("[^"]*"?)|([\w-]+(?==))|([^<>"=\s]+|\s+|.)/g
     :/(^\s*[\w-]+(?=:\s))|(#[0-9a-fA-F]{3,8}\b|"[^"]*")|(-?\d*\.?\d+(?:px|%|em|rem|deg|s|vh|vw)?)|([\w-]+(?=\())|([\w-]+|\s+|.)/g;
@@ -202,18 +204,21 @@ function draw(s,t){
   box(0,0,1920,1080,'#1e1e1e');box(0,0,1920,38,'#323233');
   text('File   Edit   Selection   View   Go   Run   Terminal   Help',20,19);text('project - Visual Studio Code',850,19);
   box(0,38,56,1014,'#333');['❐','⌕','⑂','▷','⊞'].forEach((c,i)=>text(c,14,75+i*66,'#aaa','30px sans-serif'));
-  box(56,38,230,1014,'#252526');text('EXPLORER',72,64);text('⌄ PROJECT',72,112);
-  box(286,38,774,42,'#252526');
-  ['index.html','style.css'].forEach((n,i)=>{const on=(s.file==='html')===!i;
-    if(on){box(60,132+i*32,222,30,'#37373d');box(286+i*160,38,158,42,'#1e1e1e');box(286+i*160,38,158,2,'#007acc')}
-    text(n,86,147+i*32);text(n+'  ✕',310+i*160,60)});
-  const all=(s.file==='html'?s.html:s.css).split('\n'),first=Math.max(0,Math.min(s.line-28,all.length-36));
-  g.save();g.beginPath();g.rect(286,80,774,972);g.clip();
-  for(let i=first;i<Math.min(all.length,first+38);i++){const y=102+(i-first)*25;
-    text(String(i+1).padStart(3),296,y,'#6e7681',MONO);
-    if(i===s.line&&s.sel){const k=all[i].lastIndexOf(s.sel);if(k>=0){g.font=MONO;box(352+g.measureText(all[i].slice(0,k)).width,y-12,g.measureText(s.sel).width,24,'#264f78')}}
-    const end=colored(all[i],s.file,352,y);
-    if(i===s.line&&(s.key||t%1<.6))box(end+1,y-11,2,22,'#fff')}
+  const big=TS>1.05,CX=big?56:286,PWd=1060-CX,TWd=Math.round(158*(big?1.45:1)),FSZ=Math.round(17*TS),LH=Math.round(25*TS),rows=Math.floor(960/LH);
+  if(!big){box(56,38,230,1014,'#252526');text('EXPLORER',72,64);text('⌄ PROJECT',72,112);
+    ['index.html','style.css'].forEach((n,i)=>{if((s.file==='html')===!i)box(60,132+i*32,222,30,'#37373d');text(n,86,147+i*32)})}
+  box(CX,38,PWd,42,'#252526');
+  ['index.html','style.css'].forEach((n,i)=>{const on=(s.file==='html')===!i,tx=CX+i*TWd;
+    if(on){box(tx,38,TWd-2,42,'#1e1e1e');box(tx,38,TWd-2,2,'#007acc')}
+    text(n,tx+14,60,on?'#fff':'#aaa')});
+  const all=(s.file==='html'?s.html:s.css).split('\n'),first=Math.max(0,Math.min(s.line-(rows-8),all.length-rows));
+  const gx=CX+12,cx=gx+Math.round(FSZ*2.3);
+  g.save();g.beginPath();g.rect(CX,80,PWd,972);g.clip();
+  for(let i=first;i<Math.min(all.length,first+rows+2);i++){const y=80+Math.round(LH*.62)+(i-first)*LH;
+    text(String(i+1).padStart(3),gx,y,'#7d8590',MONO);
+    if(i===s.line&&s.sel){const k=all[i].lastIndexOf(s.sel);if(k>=0){g.font=MONO;box(cx+g.measureText(all[i].slice(0,k)).width,y-LH*.48,g.measureText(s.sel).width,LH*.96,'#264f78')}}
+    const end=colored(all[i],s.file,cx,y);
+    if(i===s.line&&(s.key||t%1<.6))box(end+1,y-LH*.44,3,LH*.88,'#fff')}
   g.restore();
   box(1060,38,860,82,'#252526');box(1060,38,200,42,'#1e1e1e');text('◉ Live Preview',1076,60);text('← → ⟳   http://127.0.0.1:5500/index.html',1076,100);
   box(1060,120,860,932,'#fff');if(img)g.drawImage(img,1060,120,860,932);
@@ -227,6 +232,7 @@ $('go').onclick=async()=>{
   if(!window.MediaRecorder||!cv.captureStream){$('msg').textContent='This browser cannot record video. Try Chrome.';return}
   const speed=+$('speed').value,parsed=parse($('src').value),steps=script(parsed,speed,+$('tweak').value);
   const total=steps.reduce((a,s)=>a+s.d,0);
+  setSize(+$('tsz').value||1.6);
   cv.width=+$('res').value;cv.height=cv.width*9/16;
   $('go').disabled=true;$('save').disabled=true;$('stop').disabled=false;stopNow=false;img=null;domKey='';busy=false;window.VSVid&&VSVid.recording(true);$('pbar').style.width='0%';
   const ac=new AudioContext(),out=ac.createMediaStreamDestination();await ac.resume();
@@ -240,7 +246,7 @@ $('go').onclick=async()=>{
   const stream=new MediaStream([...cv.captureStream(30).getTracks(),...out.stream.getAudioTracks()]);
   const mime=['video/mp4;codecs=avc1.42E028,mp4a.40.2','video/mp4','video/webm;codecs=vp9,opus','video/webm'].find(m=>MediaRecorder.isTypeSupported(m));
   ext=mime.includes('mp4')?'mp4':'webm';
-  const rec=new MediaRecorder(stream,{mimeType:mime,videoBitsPerSecond:6e6}),chunks=[];
+  const rec=new MediaRecorder(stream,{mimeType:mime,videoBitsPerSecond:cv.width>=1920?14e6:9e6}),chunks=[];
   rec.ondataavailable=e=>chunks.push(e.data);
   rec.onstop=()=>{blob=new Blob(chunks,{type:mime});$('go').disabled=false;$('stop').disabled=true;$('save').disabled=false;$('pbar').style.width='100%';window.VSVid&&VSVid.recording(false);$('msg').textContent='Done. Tap Save video.';ac.close()};
   draw(steps[0],0);rec.start(1000);
