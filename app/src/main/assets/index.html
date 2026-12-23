@@ -265,9 +265,20 @@ $('go').onclick=async()=>{
 $('save').onclick=async()=>{
   const name='coding-video.'+ext;
   if(window.VSVid){
-    const r=new FileReader();
-    r.onload=()=>{try{const ok=VSVid.save(name,String(r.result).split(',')[1],blob.type);$('msg').textContent=ok?'Saved to Downloads/VSVid: '+name:'Could not save the video. Check storage permission.'}catch(e){$('msg').textContent='Save failed: '+e}};
-    r.readAsDataURL(blob);return;
+    const msg=t=>{$('msg').textContent=t};
+    window.__saved=(ok,m)=>{msg(ok?'Saved to '+m:'Could not save the video. '+m);$('save').disabled=false};
+    try{
+      $('save').disabled=true;msg('Saving…');
+      if(!VSVid.begin(name,blob.type||''))return;
+      const STEP=786432;
+      for(let o=0;o<blob.size;o+=STEP){
+        const b64=await new Promise((res,rej)=>{const r=new FileReader();r.onload=()=>res(String(r.result).split(',')[1]);r.onerror=rej;r.readAsDataURL(blob.slice(o,o+STEP))});
+        if(!VSVid.chunk(b64))return;
+        if(blob.size>STEP*8)msg('Saving… '+Math.round(Math.min(o+STEP,blob.size)/blob.size*100)+'%');
+      }
+      VSVid.finish();
+    }catch(e){msg('Save failed: '+(e.message||e));$('save').disabled=false}
+    return;
   }
   try{
     const dl=window.claude?.use?await window.claude.use('downloads'):null;

@@ -11,7 +11,8 @@ import android.webkit.WebView
 import android.webkit.WebViewClient
 
 class MainActivity : Activity() {
-    private lateinit var web: WebView
+    lateinit var web: WebView
+    private lateinit var bridge: Bridge
 
     @SuppressLint("SetJavaScriptEnabled")
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -26,7 +27,8 @@ class MainActivity : Activity() {
         }
         web.webChromeClient = WebChromeClient()
         web.webViewClient = WebViewClient()
-        web.addJavascriptInterface(Bridge(this), "VSVid")
+        bridge = Bridge(this)
+        web.addJavascriptInterface(bridge, "VSVid")
         web.loadUrl("file:///android_asset/index.html")
         askPermissions()
     }
@@ -36,6 +38,12 @@ class MainActivity : Activity() {
         if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) wanted += Manifest.permission.POST_NOTIFICATIONS
         if (Build.VERSION.SDK_INT < 29 && checkSelfPermission(Manifest.permission.WRITE_EXTERNAL_STORAGE) != PackageManager.PERMISSION_GRANTED) wanted += Manifest.permission.WRITE_EXTERNAL_STORAGE
         if (wanted.isNotEmpty()) requestPermissions(wanted.toTypedArray(), 1)
+    }
+
+    @Deprecated("Deprecated in Java")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: android.content.Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == Bridge.REQ_SAVE_AS) bridge.onPicked(resultCode, data)
     }
 
     // Keep the page running while the app is in the background, so a recording carries on.
