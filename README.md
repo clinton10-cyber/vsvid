@@ -3,6 +3,7 @@
 Code Video Maker for Android. Paste HTML with a `<style>` block, pick typing speed and value tweaking, and it records a video of the code being typed in a VS Code style editor with a live preview. It keeps recording when you switch to other apps.
 
 - **Text size** (Large by default, or Medium and Small) sets how big the code is in the video. Large hides the file explorer to give the code more room, and the recording bitrate is higher so small text stays sharp.
+- Long lines **wrap** onto the next row, indented under the line they belong to, so nothing is cut off.
 - Save writes the video to **Downloads/VSVid**. It needs no storage permission on Android 10 and newer. If Downloads cannot be written for any reason, the app shows the real reason and opens the system file picker so you can choose where to save.
 - Every build is signed with the same key (`app/vsvid.keystore`), so each new APK installs over the last.
 - Built on GitHub Actions (`.github/workflows/build-apk.yml`); the APK is in the run's artifacts and the `build-N` release.
