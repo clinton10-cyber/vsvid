@@ -75,13 +75,17 @@ h1 { color: white; font-size: 34px; margin: 0 0 12px; }
   <div id="amsg" class="hint" style="margin:10px 0 0"></div>
 </section>
 <section class="card"><h3>AI explorer</h3>
-  <p class="hint">When the typing is finished, an AI takes over the pointer and tests your page: it scrolls through it, hovers and clicks the menu, buttons and other controls, and types into fields. It works from screenshots, using your own Anthropic API key. The key is saved only on this device and is sent only to Anthropic.</p>
+  <p class="hint">When the typing is finished, an AI takes over the pointer and tests your page: it scrolls through it, hovers and clicks the menu, buttons and other controls, and types into fields. It works from screenshots, so use a model that can see images. Pick the same providers as in ClinLauncher; keys are saved only on this device and sent only to the provider you choose.</p>
   <label class="chk"><input type="checkbox" id="aiOn"> Let the AI explore the finished page</label>
   <div class="grid">
-    <label>API key <input id="aiKey" type="password" autocomplete="off" placeholder="sk-ant-…"></label>
-    <label>Model <select id="aiModel"><option value="claude-haiku-5-5">Haiku 5.5 (fast, cheap)</option><option value="claude-sonnet-5-6">Sonnet 5.6 (more careful)</option></select></label>
+    <label>Provider <select id="aiProv"><option value="anthropic">Anthropic</option><option value="openai">OpenAI</option><option value="gemini">Google Gemini</option><option value="openrouter">OpenRouter</option><option value="groq">Groq</option><option value="custom">Custom (OpenAI-compatible)</option></select></label>
+    <label>API key <input id="aiKey" type="password" autocomplete="off" placeholder="paste your key"></label>
+    <label>Model <input id="aiModel" type="text" autocomplete="off" autocapitalize="off" spellcheck="false"></label>
+    <label id="aiBaseRow">Server address (custom only) <input id="aiBase" type="text" inputmode="url" autocomplete="off" placeholder="https://myserver.com/v1"></label>
     <label>Number of actions <select id="aiSteps"><option value="6">6 (short)</option><option value="10" selected>10</option><option value="16">16 (thorough)</option></select></label>
   </div>
+  <div class="row" style="margin-top:12px"><button id="aiTestBtn" class="ghost" type="button">Test this key</button></div>
+  <div id="aimsg" class="hint" style="margin:10px 0 0"></div>
 </section>
 <section class="card"><h3>Record</h3>
   <div class="row"><button id="go">Generate video</button><button id="stop" class="ghost" disabled>Finish now</button><button id="save" class="ok" disabled>Save video</button></div>
@@ -449,16 +453,85 @@ function collectEls(d){
   });
   return{els,list:list.slice(0,70),pageH:Math.max(d.documentElement.scrollHeight,932)};
 }
-const EX_SYS='You are testing a web page that someone has just finished coding. You see a screenshot of it in a phone-sized window and a list of its interactive elements with page coordinates. Explore it like a curious visitor so the whole page gets checked: scroll through every section, hover over and click navigation links, menus (including a hamburger menu if the layout shows one), buttons, accordions and form fields, and type into inputs. Do one action at a time by calling the act tool. Do not repeat an action. Use the note field for one short sentence about what you are checking. Call act with action "finish" once you have seen everything.';
-async function askAI(cfg,img,info){
-  const tools=[{name:'act',description:'Do one action on the page, or finish.',input_schema:{type:'object',properties:{action:{type:'string',enum:['hover','click','scroll','type','finish']},id:{type:'integer',description:'element id from the list (hover, click, type)'},scroll_to:{type:'integer',description:'page y in px to scroll to (scroll)'},text:{type:'string',description:'text to type (type)'},note:{type:'string'}},required:['action']}}];
-  const body={model:cfg.model,max_tokens:300,system:EX_SYS,tools,tool_choice:{type:'tool',name:'act'},messages:[{role:'user',content:[{type:'image',source:{type:'base64',media_type:'image/jpeg',data:img}},{type:'text',text:info}]}]};
-  const r=await net('https://api.anthropic.com/v1/messages',{method:'POST',headers:{'content-type':'application/json','x-api-key':cfg.key,'anthropic-version':'2023-06-01','anthropic-dangerous-direct-browser-access':'true'},body:JSON.stringify(body),timeout:60000});
-  let j;try{j=JSON.parse(new TextDecoder().decode(r.bytes))}catch{throw new Error('The API sent something unreadable (status '+r.status+')')}
-  if(r.status>=400)throw new Error((j.error&&j.error.message)||('API error '+r.status));
-  const tu=(j.content||[]).find(b=>b.type==='tool_use');
-  if(!tu)throw new Error('The AI did not choose an action');
-  return tu.input||{};
+const PROVIDERS={
+  anthropic:{label:'Anthropic',model:'claude-sonnet-5-5'},
+  openai:{label:'OpenAI',model:'gpt-4o-mini'},
+  gemini:{label:'Google Gemini',model:'gemini-2.5-flash'},
+  openrouter:{label:'OpenRouter',model:'openrouter/auto'},
+  groq:{label:'Groq',model:'meta-llama/llama-4-scout-17b-16e-instruct'},   // the explorer needs a model that can see images
+  custom:{label:'Custom (OpenAI-compatible)',model:''}
+};
+const EX_SYS='You are testing a web page that someone has just finished coding. You see a screenshot of it in a phone-sized window and a list of its interactive elements with page coordinates. Explore it like a curious visitor so the whole page gets checked: scroll through every section, hover over and click navigation links, menus (including a hamburger menu if the layout shows one), buttons, accordions and form fields, and type into inputs. Do one action at a time. Do not repeat an action. Call "finish" once you have seen everything. Reply with ONLY one JSON object and nothing else, for example {"action":"click","id":12,"note":"opening the menu"}. Fields: action ("hover", "click", "scroll", "type" or "finish"); id (element id from the list, for hover, click and type); scroll_to (page y in pixels, for scroll); text (what to type, for type); note (one short sentence about what you are checking).';
+/* https://host -> https://host/v1/chat/completions ; https://host/v1 -> .../v1/chat/completions */
+function customUrl(base){
+  let b=(base||'').trim().replace(/\/+$/,'');if(/\/chat\/completions$/.test(b))return b;
+  let u;try{u=new URL(b)}catch{throw new Error('The base URL is not valid')}
+  if(!u.pathname||u.pathname==='/')b=b.replace(/\/+$/,'')+'/v1';
+  return b+'/chat/completions';
+}
+function aiProblem(c){
+  if(c.provider!=='custom'&&!c.key)return 'Add your API key';
+  if(!c.model)return 'Enter a model name';
+  if(c.provider==='custom'&&!c.baseUrl)return 'Enter the base URL of your server';
+  return '';
+}
+/* one request per provider, with the screenshot attached (img = base64 JPEG, or null for a plain text test) */
+function aiRequest(c,img,info,sys=EX_SYS){
+  const H={'content-type':'application/json'};
+  if(c.provider==='anthropic'){
+    H['x-api-key']=c.key;H['anthropic-version']='2023-06-01';H['anthropic-dangerous-direct-browser-access']='true';
+    const content=[];if(img)content.push({type:'image',source:{type:'base64',media_type:'image/jpeg',data:img}});content.push({type:'text',text:info});
+    return{url:'https://api.anthropic.com/v1/messages',headers:H,body:{model:c.model,max_tokens:300,system:sys,messages:[{role:'user',content}]}};
+  }
+  if(c.provider==='gemini'){
+    H['x-goog-api-key']=c.key;                                          // in a header, never in the URL
+    const parts=[];if(img)parts.push({inline_data:{mime_type:'image/jpeg',data:img}});parts.push({text:info});
+    return{url:'https://generativelanguage.googleapis.com/v1beta/models/'+encodeURIComponent(c.model.replace(/^models\//,''))+':generateContent',headers:H,
+      body:{contents:[{role:'user',parts}],systemInstruction:{parts:[{text:sys}]},generationConfig:{maxOutputTokens:300}}};
+  }
+  if(c.key)H.authorization='Bearer '+c.key;                             // OpenAI, OpenRouter, Groq and custom servers
+  if(c.provider==='openrouter')H['x-title']='VS Vid';
+  const content=[{type:'text',text:info}];if(img)content.push({type:'image_url',image_url:{url:'data:image/jpeg;base64,'+img}});
+  const body={model:c.model,messages:[{role:'system',content:sys},{role:'user',content:img?content:info}]};
+  body[c.provider==='openai'?'max_completion_tokens':'max_tokens']=300;  // newer OpenAI models reject max_tokens
+  const url={openai:'https://api.openai.com/v1/chat/completions',openrouter:'https://openrouter.ai/api/v1/chat/completions',groq:'https://api.groq.com/openai/v1/chat/completions'}[c.provider]||customUrl(c.baseUrl);
+  return{url,headers:H,body};
+}
+function aiText(c,j){
+  if(c.provider==='anthropic')return(j.content||[]).filter(b=>b.type==='text').map(b=>b.text).join('');
+  if(c.provider==='gemini'){
+    const parts=j.candidates&&j.candidates[0]&&j.candidates[0].content&&j.candidates[0].content.parts;
+    if(!parts){const why=j.promptFeedback&&j.promptFeedback.blockReason;if(why)throw new Error('Gemini blocked the request ('+why+')');return ''}
+    return parts.map(x=>x.text||'').join('');
+  }
+  const m=j.choices&&j.choices[0]&&j.choices[0].message,ct=m&&m.content;
+  return typeof ct==='string'?ct:Array.isArray(ct)?ct.map(x=>x&&x.text||'').join(''):'';
+}
+function parseAction(t){
+  t=(t||'').replace(/```(?:json)?/gi,'');const i=t.indexOf('{');
+  if(i>=0){let d=0,q=false,esc=false;
+    for(let k=i;k<t.length;k++){const ch=t[k];
+      if(q){if(esc)esc=false;else if(ch==='\\')esc=true;else if(ch==='"')q=false}
+      else if(ch==='"')q=true;else if(ch==='{')d++;
+      else if(ch==='}'&&--d===0){try{const o=JSON.parse(t.slice(i,k+1));if(o&&typeof o==='object')return normAction(o)}catch{}break}}}
+  throw new Error('The AI did not answer with an action');
+}
+function normAction(o){
+  const a=String(o.action||'').toLowerCase(),n=v=>v==null||v===''?undefined:Math.round(+v);
+  return{action:['hover','click','scroll','type','finish'].includes(a)?a:'scroll',id:n(o.id),scroll_to:n(o.scroll_to),text:o.text==null?undefined:String(o.text),note:o.note};
+}
+async function aiCall(c,img,info,sys){
+  const bad=aiProblem(c);if(bad)throw new Error(bad);
+  const q=aiRequest(c,img,info,sys),scrub=m=>c.key?String(m).split(c.key).join('…'):String(m);
+  let r;try{r=await net(q.url,{method:'POST',headers:q.headers,body:JSON.stringify(q.body),timeout:60000})}catch(e){throw new Error(scrub(e.message))}
+  let j;try{j=JSON.parse(new TextDecoder().decode(r.bytes))}catch{throw new Error('The server sent something unreadable (status '+r.status+')')}
+  if(r.status>=400){const e=j.error;throw new Error(scrub((e&&(e.message||(typeof e==='string'&&e)))||j.message||('API error '+r.status)))}
+  return aiText(c,j);
+}
+const askAI=async(c,img,info)=>parseAction(await aiCall(c,img,info));
+async function aiTest(c){   // a tiny text-only request: checks the key, the model name and the answer format
+  const t=await aiCall(c,null,'Test. Answer with exactly this JSON and nothing else: {"action":"finish"}');
+  parseAction(t);return true;
 }
 /* the loop: look, ask, work out what happens, and write it down as a timeline the recording plays back */
 async function exploreLoop(c){
@@ -677,11 +750,30 @@ function draw(s,t){
 }
 
 /* ---------- settings, picked files ---------- */
-(function(){try{
-  for(const i of ['base','aiKey','aiModel','aiSteps']){const v=localStorage.getItem('vsv_'+i);if(v!=null)$(i).value=v;$(i).addEventListener('change',()=>localStorage.setItem('vsv_'+i,$(i).value))}
-  const on=localStorage.getItem('vsv_aiOn');if(on!=null)$('aiOn').checked=on==='1';
-  $('aiOn').addEventListener('change',()=>localStorage.setItem('vsv_aiOn',$('aiOn').checked?'1':'0'));
-}catch{}})();
+const ls=k=>{try{return localStorage.getItem('vsv_'+k)}catch{return null}},lset=(k,v)=>{try{localStorage.setItem('vsv_'+k,v)}catch{}};
+function aiLoad(){const p=$('aiProv').value;
+  $('aiKey').value=ls('aiKey_'+p)||'';$('aiModel').value=ls('aiModel_'+p)||'';$('aiModel').placeholder=PROVIDERS[p].model||'model name';
+  $('aiBaseRow').style.display=p==='custom'?'':'none'}
+function aiCfg(){const p=$('aiProv').value;
+  return{provider:p,key:$('aiKey').value.trim(),model:$('aiModel').value.trim()||PROVIDERS[p].model,baseUrl:$('aiBase').value.trim(),steps:+$('aiSteps').value}}
+(function(){
+  const p=ls('aiProv');if(p&&PROVIDERS[p])$('aiProv').value=p;
+  $('base').value=ls('base')||'';$('aiBase').value=ls('aiBase')||'';if(ls('aiSteps'))$('aiSteps').value=ls('aiSteps');
+  aiLoad();
+  $('base').addEventListener('change',()=>lset('base',$('base').value));
+  $('aiBase').addEventListener('change',()=>lset('aiBase',$('aiBase').value));
+  $('aiSteps').addEventListener('change',()=>lset('aiSteps',$('aiSteps').value));
+  $('aiProv').addEventListener('change',()=>{lset('aiProv',$('aiProv').value);aiLoad();$('aimsg').textContent=''});
+  $('aiKey').addEventListener('change',()=>lset('aiKey_'+$('aiProv').value,$('aiKey').value.trim()));
+  $('aiModel').addEventListener('change',()=>lset('aiModel_'+$('aiProv').value,$('aiModel').value.trim()));
+  const on=ls('aiOn');if(on!=null)$('aiOn').checked=on==='1';
+  $('aiOn').addEventListener('change',()=>lset('aiOn',$('aiOn').checked?'1':'0'));
+  $('aiTestBtn').onclick=async()=>{const c=aiCfg(),bad=aiProblem(c);if(bad){$('aimsg').textContent=bad+'.';return}
+    lset('aiKey_'+c.provider,c.key);lset('aiModel_'+c.provider,$('aiModel').value.trim());lset('aiBase',c.baseUrl);
+    $('aimsg').textContent='Testing…';$('aiTestBtn').disabled=true;
+    try{await aiTest(c);$('aimsg').textContent='It works: '+PROVIDERS[c.provider].label+' answered using '+c.model+'.'}catch(e){$('aimsg').textContent='Did not work: '+e.message}
+    $('aiTestBtn').disabled=false};
+})();
 $('assets').onchange=async()=>{
   $('amsg').textContent='Reading files…';
   try{const n=await pickFiles([...$('assets').files]);$('amsg').textContent=n?n+' file(s) ready.':''}
@@ -703,10 +795,10 @@ $('go').onclick=async()=>{
   resetMouse();POST=false;PS=0;const sd=measureScroll(steps.at(-1)),total=typed;
   EX.plan=null;EX.on=false;
   if($('aiOn').checked){
-    const key=$('aiKey').value.trim();
-    if(!key)say('Add your API key to use the AI explorer. Recording without it.');
+    const cfg=aiCfg(),bad=aiProblem(cfg);
+    if(bad)say(bad+' to use the AI explorer. Recording without it.');
     else try{
-      const r=await explore(steps.at(-1),{key,model:$('aiModel').value,steps:+$('aiSteps').value},say);
+      const r=await explore(steps.at(-1),cfg,say);
       if(r.plan.length){EX.plan=r.plan;EX.total=r.total;EX.on=true;sd.total=r.total}
       if(r.warn)say('The AI stopped early: '+r.warn);
     }catch(e){EX.on=false;say('The AI explorer failed: '+e.message+'. Recording without it.')}
