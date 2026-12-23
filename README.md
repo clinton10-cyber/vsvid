@@ -5,3 +5,4 @@ Code Video Maker for Android. Paste HTML with a `<style>` block, pick typing spe
 - Save writes the video to **Downloads/VSVid**.
 - Every build is signed with the same key (`app/vsvid.keystore`), so each new APK installs over the last.
 - Built on GitHub Actions (`.github/workflows/build-apk.yml`); the APK is in the run's artifacts and the `build-N` release.
+- App icon: adaptive icon in `app/src/main/res` (background, foreground and a themed monochrome layer). Source SVG, 512/1024 PNGs and a preview sheet are in `branding/`.
