@@ -32,6 +32,39 @@ class Bridge(private val a: Activity) {
     private var picked: File? = null
     private var pickedName = "video.webm"
 
+    /**
+     * Network for the page, done natively so fonts, images and the AI API are not blocked by CORS.
+     * The answer comes back through window.__http(id, status, mime, base64, error).
+     */
+    @JavascriptInterface
+    fun http(id: Int, method: String, url: String, headers: String, body: String) {
+        Thread {
+            var status = 0; var mime = ""; var b64 = ""; var err = ""
+            try {
+                if (!url.startsWith("https://") && !url.startsWith("http://")) throw IllegalArgumentException("Only http and https links are allowed")
+                val c = java.net.URL(url).openConnection() as java.net.HttpURLConnection
+                c.requestMethod = method.ifBlank { "GET" }
+                c.connectTimeout = 15000; c.readTimeout = 60000; c.instanceFollowRedirects = true
+                c.setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android 13; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Mobile Safari/537.36")
+                if (headers.isNotBlank()) { val h = JSONObject(headers); val it = h.keys(); while (it.hasNext()) { val k = it.next(); c.setRequestProperty(k, h.getString(k)) } }
+                if (body.isNotEmpty()) { c.doOutput = true; c.outputStream.use { o -> o.write(body.toByteArray(Charsets.UTF_8)) } }
+                status = c.responseCode
+                mime = c.contentType ?: ""
+                val stream = if (status >= 400) c.errorStream else c.inputStream
+                val bytes = if (stream == null) ByteArray(0) else stream.use { readCapped(it, 7_000_000) }
+                b64 = Base64.encodeToString(bytes, Base64.NO_WRAP)
+            } catch (e: Exception) { err = describe(e) }
+            val js = "window.__http&&window.__http(" + id + "," + status + "," + JSONObject.quote(mime) + "," + JSONObject.quote(b64) + "," + JSONObject.quote(err) + ")"
+            a.runOnUiThread { (a as? MainActivity)?.web?.evaluateJavascript(js, null) }
+        }.start()
+    }
+
+    private fun readCapped(i: java.io.InputStream, cap: Int): ByteArray {
+        val o = java.io.ByteArrayOutputStream(); val buf = ByteArray(16384); var n = i.read(buf)
+        while (n >= 0) { o.write(buf, 0, n); if (o.size() > cap) throw java.io.IOException("That file is too large"); n = i.read(buf) }
+        return o.toByteArray()
+    }
+
     @JavascriptInterface
     fun recording(on: Boolean) {
         RecordService.set(a, on)

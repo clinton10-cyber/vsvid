@@ -17,11 +17,13 @@ header p{margin:2px 0 0;color:var(--mut);font-size:13px}
 .card{background:var(--card);border:1px solid var(--line);border-radius:18px;padding:15px;margin-bottom:12px}
 .card h3{margin:0 0 10px;font-size:12px;text-transform:uppercase;letter-spacing:.09em;color:var(--mut);font-weight:700}
 textarea{display:block;width:100%;height:250px;font:13px/1.5 ui-monospace,Menlo,Consolas,monospace;background:#0a0c10;color:#d7dde8;border:1px solid var(--line);border-radius:12px;padding:12px;resize:vertical;tab-size:2}
+label.chk{flex-direction:row;align-items:center;gap:10px;color:var(--fg);font-size:15px;margin-bottom:10px}
+label.chk input{width:22px;height:22px;accent-color:var(--acc);flex:none}
 textarea:focus,select:focus,input:focus{outline:2px solid var(--acc);outline-offset:1px}
 .grid{display:grid;grid-template-columns:1fr 1fr;gap:10px}
 @media(max-width:560px){.grid{grid-template-columns:1fr}}
 label{display:flex;flex-direction:column;gap:6px;font-size:13px;color:var(--mut)}
-select,input[type=file]{font:inherit;font-size:15px;color:var(--fg);background:#0a0c10;border:1px solid var(--line);border-radius:12px;padding:11px 12px;width:100%;min-height:46px}
+select,input[type=file],input[type=text],input[type=password]{font:inherit;font-size:15px;color:var(--fg);background:#0a0c10;border:1px solid var(--line);border-radius:12px;padding:11px 12px;width:100%;min-height:46px}
 .row{display:flex;gap:10px;flex-wrap:wrap}
 button{flex:1 1 140px;font:inherit;font-weight:700;font-size:15px;border:0;border-radius:14px;padding:15px 18px;color:#fff;background:var(--acc);cursor:pointer;min-height:50px}
 button.ghost{background:#262b36;color:var(--fg)}
@@ -63,6 +65,27 @@ h1 { color: white; font-size: 34px; margin: 0 0 12px; }
     <label>Quality <select id="res"><option value="1280">720p</option><option value="1920">1080p (strong device)</option></select></label>
     <label>Ending logo (optional video or image) <input id="logo" type="file" accept="video/*,image/*"></label>
   </div>
+</section>
+<section class="card"><h3>Fonts, icons and images</h3>
+  <p class="hint">Links to Google Fonts, icon fonts (Font Awesome and the like), CDN stylesheets and images in your code are downloaded and shown in the preview. You can also pick your own font, icon and image files: they are used wherever your code mentions the same file name, and a font file also works by its name (Inter.woff2 gives font-family: Inter). Icon libraries that need JavaScript to draw their icons will not show, because the preview does not run scripts.</p>
+  <div class="grid">
+    <label>Your files <input id="assets" type="file" multiple accept="image/*,font/*,.woff,.woff2,.ttf,.otf,.svg,.ico"></label>
+    <label>Web address for relative paths (optional) <input id="base" type="text" inputmode="url" autocomplete="off" placeholder="https://mysite.com/"></label>
+  </div>
+  <div id="amsg" class="hint" style="margin:10px 0 0"></div>
+</section>
+<section class="card"><h3>AI explorer</h3>
+  <p class="hint">When the typing is finished, an AI takes over the pointer and tests your page: it scrolls through it, hovers and clicks the menu, buttons and other controls, and types into fields. It works from screenshots, so use a model that can see images. Pick the same providers as in ClinLauncher; keys are saved only on this device and sent only to the provider you choose.</p>
+  <label class="chk"><input type="checkbox" id="aiOn"> Let the AI explore the finished page</label>
+  <div class="grid">
+    <label>Provider <select id="aiProv"><option value="anthropic">Anthropic</option><option value="openai">OpenAI</option><option value="gemini">Google Gemini</option><option value="openrouter">OpenRouter</option><option value="groq">Groq</option><option value="custom">Custom (OpenAI-compatible)</option></select></label>
+    <label>API key <input id="aiKey" type="password" autocomplete="off" placeholder="paste your key"></label>
+    <label>Model <input id="aiModel" type="text" autocomplete="off" autocapitalize="off" spellcheck="false"></label>
+    <label id="aiBaseRow">Server address (custom only) <input id="aiBase" type="text" inputmode="url" autocomplete="off" placeholder="https://myserver.com/v1"></label>
+    <label>Number of actions <select id="aiSteps"><option value="6">6 (short)</option><option value="10" selected>10</option><option value="16">16 (thorough)</option></select></label>
+  </div>
+  <div class="row" style="margin-top:12px"><button id="aiTestBtn" class="ghost" type="button">Test this key</button></div>
+  <div id="aimsg" class="hint" style="margin:10px 0 0"></div>
 </section>
 <section class="card"><h3>Record</h3>
   <div class="row"><button id="go">Generate video</button><button id="stop" class="ghost" disabled>Finish now</button><button id="save" class="ok" disabled>Save video</button></div>
@@ -232,16 +255,130 @@ function script({rules,lines,doc,open},speed,tweak,mist=0){
   return steps;
 }
 
+/* ---------- network, fonts, icons and images ----------
+   The preview is drawn as an SVG picture, and a picture cannot download anything by itself. So before recording,
+   every remote stylesheet, font, icon font and image is fetched here and put into the preview as a data: URI. */
+let NETID=0;const NETP=new Map();
+globalThis.__http=(id,status,mime,b64,err)=>{const r=NETP.get(id);if(r){NETP.delete(id);err?r.no(new Error(err)):r.ok({status,mime:(mime||'').split(';')[0].trim(),bytes:b64ToBytes(b64)})}};
+function b64ToBytes(b){const s=atob(b),u=new Uint8Array(s.length);for(let i=0;i<s.length;i++)u[i]=s.charCodeAt(i);return u}
+function bytesToB64(u){let s='';for(let i=0;i<u.length;i+=0x8000)s+=String.fromCharCode.apply(null,u.subarray(i,i+0x8000));return btoa(s)}
+async function net(url,o={}){
+  const method=o.method||'GET',headers=o.headers||{},body=o.body||'',timeout=o.timeout||20000;
+  if(typeof VSVid!=='undefined'&&VSVid.http)return new Promise((ok,no)=>{   // Android: done natively, so no CORS limits and the API key never touches a page
+    const id=++NETID,to=setTimeout(()=>{NETP.delete(id);no(new Error('Timed out'))},timeout+5000);
+    NETP.set(id,{ok:r=>{clearTimeout(to);ok(r)},no:e=>{clearTimeout(to);no(e)}});
+    VSVid.http(id,method,url,JSON.stringify(headers),body)});
+  const ac=new AbortController(),to=setTimeout(()=>ac.abort(),timeout);
+  try{const r=await fetch(url,{method,headers,body:body||undefined,signal:ac.signal});
+    return{status:r.status,mime:(r.headers.get('content-type')||'').split(';')[0].trim(),bytes:new Uint8Array(await r.arrayBuffer())}}
+  finally{clearTimeout(to)}
+}
+const ASSETS=new Map(),PICKED=new Map(),MISS=[];let EXTRA_CSS='',PICKED_CSS='',BASE='',ABYTES=0;
+const A_MAX=9e6;
+const EXT_MIME={woff2:'font/woff2',woff:'font/woff',ttf:'font/ttf',otf:'font/otf',svg:'image/svg+xml',png:'image/png',jpg:'image/jpeg',jpeg:'image/jpeg',gif:'image/gif',webp:'image/webp',avif:'image/avif',ico:'image/x-icon'};
+const URL_RE=/url\(\s*(['"]?)([^'")]+?)\1\s*\)/g;
+const IMP_RE=/@import\s+(?:url\(\s*(['"]?)([^'")]+?)\1\s*\)|(['"])([^'"]+?)\3)[^;]*;/g;
+const extOf=u=>(u.split(/[?#]/)[0].split('.').pop()||'').toLowerCase();
+const baseName=u=>{const n=u.split(/[?#]/)[0].split('/').pop();try{return decodeURIComponent(n).toLowerCase()}catch{return n.toLowerCase()}};
+const hostOf=u=>{try{return new URL(u).host}catch{return u}};
+function abs(u,base){u=(u||'').trim();if(!u||/^(data:|blob:|#|javascript:|about:)/i.test(u))return null;if(u.startsWith('//'))u='https:'+u;
+  try{return /^https?:/i.test(u)?new URL(u).href:new URL(u,base||BASE||undefined).href}catch{return null}}
+function lookup(u){u=(u||'').trim();if(!u)return null;return ASSETS.get(u)||ASSETS.get(abs(u))||PICKED.get(baseName(u))||null}
+async function toUri(bytes,mime,url){
+  mime=mime&&mime!=='application/octet-stream'&&mime!=='text/plain'?mime:(EXT_MIME[extOf(url||'')]||mime||'application/octet-stream');
+  if(/^image\/(png|jpeg|webp)$/.test(mime)&&bytes.length>220000&&typeof createImageBitmap==='function'){   // big photos are shrunk so every frame stays light
+    try{const bm=await createImageBitmap(new Blob([bytes],{type:mime})),k=Math.min(1,1400/Math.max(bm.width,bm.height)),c=document.createElement('canvas');
+      c.width=Math.max(1,Math.round(bm.width*k));c.height=Math.max(1,Math.round(bm.height*k));c.getContext('2d').drawImage(bm,0,0,c.width,c.height);
+      const out=c.toDataURL(mime==='image/png'?'image/png':'image/jpeg',.82);if(out.length<bytes.length*1.37)return out}catch{}}
+  return 'data:'+mime+';base64,'+bytesToB64(bytes);
+}
+async function fetchAsset(url){
+  if(ASSETS.has(url))return ASSETS.get(url);
+  let du=null;
+  try{const r=await net(url,{timeout:25000});
+    if(r.status<400&&r.bytes.length){du=await toUri(r.bytes,r.mime,url);if(ABYTES+du.length>A_MAX){du=null;MISS.push(url+' (too much to embed)')}else ABYTES+=du.length}
+    else MISS.push(url+' ('+r.status+')')}
+  catch(e){MISS.push(url+' ('+e.message+')')}
+  ASSETS.set(url,du);return du;
+}
+const getText=async u=>{try{const r=await net(u,{timeout:25000});return r.status<400?new TextDecoder().decode(r.bytes):null}catch{return null}};
+async function pool(items,fn,n=6){let i=0;await Promise.all(Array.from({length:Math.min(n,items.length)},async()=>{while(i<items.length){const it=items[i++];await fn(it)}}))}
+async function inlineCss(css,base,depth=0){
+  for(const m of [...css.matchAll(IMP_RE)]){const u=abs(m[2]||m[4],base);let rep='';
+    if(u&&depth<3){const t=await getText(u);if(t!=null)rep=await inlineCss(t,u,depth+1);else MISS.push(u)}
+    css=css.replace(m[0],()=>rep)}
+  css=css.replace(/@font-face\s*\{[^}]*\}/g,blk=>{        // keep the Latin letters and the woff2 file only
+    const ur=blk.match(/unicode-range\s*:[^;}]*/i);if(ur&&!/U\+0000-00FF/i.test(ur[0]))return '';
+    return blk.replace(/src\s*:[^;}]*/i,v=>{const e=v.match(/url\([^)]*\)\s*(?:format\([^)]*\))?/g)||[];if(e.length<2)return v;return 'src:'+(e.find(x=>/woff2/i.test(x))||e[0])})});
+  const toks=[...new Set([...css.matchAll(URL_RE)].map(m=>abs(m[2],base)).filter(Boolean))];
+  await pool(toks,u=>fetchAsset(u));
+  return css.replace(URL_RE,(m,q,u)=>{const a=abs(u,base),d=a&&ASSETS.get(a);return d?`url("${d}")`:m});
+}
+/* download everything the code mentions; returns the list of things that could not be loaded */
+async function loadAssets(raw,o={}){
+  const say=o.say||(()=>{});
+  for(const [k,v] of [...ASSETS])if(v==null)ASSETS.delete(k);
+  MISS.length=0;EXTRA_CSS='';BASE=(o.base||'').trim();
+  const doc=new DOMParser().parseFromString(raw,'text/html');
+  for(const l of doc.querySelectorAll('link[rel~="stylesheet" i][href]')){const u=abs(l.getAttribute('href'));if(!u)continue;
+    say('Loading '+hostOf(u)+'…');const t=await getText(u);if(t==null){MISS.push(u);continue}EXTRA_CSS+='\n'+await inlineCss(t,u)}
+  const userCss=[...doc.querySelectorAll('style')].map(s=>s.textContent).join('\n');
+  for(const m of userCss.matchAll(IMP_RE)){const u=abs(m[2]||m[4]);if(!u)continue;say('Loading '+hostOf(u)+'…');
+    const t=await getText(u);if(t!=null)EXTRA_CSS+='\n'+await inlineCss(t,u);else MISS.push(u)}
+  const urls=new Set(),add=v=>{const a=abs(v);if(a)urls.add(a)};
+  for(const m of userCss.matchAll(URL_RE))add(m[2]);
+  for(const el of doc.querySelectorAll('img[src],input[src],image,picture source,video[poster],[srcset],[style*="url("],[data-src]')){
+    for(const a of ['src','poster','data-src'])if(el.hasAttribute(a)&&!/^(video|audio)$/.test(el.parentElement&&el.parentElement.localName))add(el.getAttribute(a));
+    const ss=el.getAttribute('srcset');if(ss)for(const c of ss.split(','))add(c.trim().split(/\s+/)[0]);
+    const st=el.getAttribute('style');if(st)for(const m of st.matchAll(URL_RE))add(m[2])}
+  const list=[...urls];let n=0;
+  await pool(list,async u=>{say(`Loading images and fonts ${++n} of ${list.length}…`);await fetchAsset(u)});
+  EXTRA_CSS+='\n'+PICKED_CSS;
+  return MISS.slice();
+}
+/* files picked by hand: used whenever the code mentions the same file name, and fonts also work by their name */
+async function pickFiles(files){
+  PICKED.clear();PICKED_CSS='';
+  for(const f of files){
+    const name=f.name.toLowerCase(),bytes=new Uint8Array(await f.arrayBuffer()),du=await toUri(bytes,f.type||EXT_MIME[extOf(name)]||'',name);
+    PICKED.set(name,du);
+    const ex=extOf(name);
+    if(/^(woff2?|ttf|otf)$/.test(ex)){
+      const fam=f.name.replace(/\.[^.]+$/,''),fmt={woff2:'woff2',woff:'woff',ttf:'truetype',otf:'opentype'}[ex];
+      const w=/black|heavy/i.test(fam)?900:/extra-?bold/i.test(fam)?800:/semi-?bold|demi/i.test(fam)?600:/bold/i.test(fam)?700:/medium/i.test(fam)?500:/light/i.test(fam)?300:/thin/i.test(fam)?100:400;
+      const plain=fam.replace(/[-_ ]?(Regular|Bold|Italic|Medium|Light|Thin|Black|SemiBold|ExtraBold|Oblique|Variable).*$/i,'');
+      for(const nm of new Set([fam,plain].filter(Boolean)))PICKED_CSS+=`@font-face{font-family:"${nm}";src:url("${du}") format("${fmt}");font-weight:${w};font-style:${/italic|oblique/i.test(fam)?'italic':'normal'};font-display:block}\n`}}
+  return PICKED.size;
+}
+/* what the preview really uses: assets swapped in, and :hover / :focus turned into classes the explorer can switch on */
+function rewriteCss(css){
+  css=css.replace(/\((any-)?hover\s*:\s*(hover|none)\)/g,m=>m.replace(/hover/g,'\u0001'));
+  css=css.replace(IMP_RE,'').replace(URL_RE,(m,q,u)=>{const d=lookup(u);return d?`url("${d}")`:m})
+    .replace(/:focus-within/g,'.vsv-fw').replace(/:focus-visible/g,'.vsv-f').replace(/:focus(?![\w-])/g,'.vsv-f').replace(/:hover/g,'.vsv-h');
+  return css.replace(/\u0001/g,'hover');
+}
+function rewriteDoc(p){
+  for(const el of p.querySelectorAll('[src],[poster],[data-src],[srcset],[style*="url("]')){
+    for(const a of ['src','poster','data-src']){const v=el.getAttribute(a);if(v){const d=lookup(v);if(d)el.setAttribute(a,d)}}
+    const ss=el.getAttribute('srcset');
+    if(ss){const first=ss.split(',')[0].trim().split(/\s+/)[0],d=lookup(first);if(d){el.setAttribute('srcset',d);if(el.localName==='img')el.setAttribute('src',d)}}
+    const st=el.getAttribute('style');if(st&&st.includes('url('))el.setAttribute('style',rewriteCss(st));
+  }
+}
+
 /* ---------- live preview ---------- */
 let img=null,busy=false,anim=[],domKey='',lastSc=-1,PS=0,POST=false,maxScroll=0;
 function loadDoc(s){
   const d=$('fr').contentDocument,p=new DOMParser().parseFromString(s.html.replace(/<[^>]*$/,''),'text/html');
-  const st=p.createElement('style');st.textContent=s.css;p.head.append(st);
-  d.replaceChild(d.importNode(p.documentElement,true),d.documentElement);return d;
+  const st=p.createElement('style');st.textContent=rewriteCss(EXTRA_CSS+'\n'+s.css)+(EX.on?'\n*{transition:none!important}':'');p.head.append(st);
+  rewriteDoc(p);
+  d.replaceChild(d.importNode(p.documentElement,true),d.documentElement);
+  if(EX.on)applyEx(d);
+  return d;
 }
 function renderPreview(s,t){
   if(busy)return;
-  const d=$('fr').contentDocument, key=s.html+'\u0000'+s.css, moving=/animation/.test(s.css), sc=Math.round(PS);
+  const d=$('fr').contentDocument, key=s.html+'\u0000'+s.css+'\u0000'+EX.key, moving=/animation/.test(s.css), sc=Math.round(PS);
   if(key===domKey&&!moving&&sc===lastSc)return;
   if(key!==domKey){
     domKey=key;loadDoc(s);
@@ -249,8 +386,7 @@ function renderPreview(s,t){
   }
   lastSc=sc;d.documentElement.style.transform=sc?`translateY(${-sc}px)`:'';   // scrolling the page = sliding it up inside the preview window
   for(const a of anim){a.el.style.animationPlayState='paused';a.el.style.animationDelay=a.delay.map(x=>(x-t)+'s').join(',')}
-  const xml=new XMLSerializer().serializeToString(d.documentElement);
-  const svg=`<svg xmlns="http://www.w3.org/2000/svg" width="860" height="932"><foreignObject width="100%" height="100%">${xml}</foreignObject></svg>`;
+  const svg=previewSvgText(d);
   const next=new Image();busy=true;
   next.onload=()=>{img=next;busy=false};next.onerror=()=>busy=false;
   next.src='data:image/svg+xml;charset=utf-8,'+encodeURIComponent(svg);
@@ -271,6 +407,201 @@ function scrollAt(u,D){ // wait, scroll down, hold, scroll back up
   return 0;
 }
 
+/* ---------- AI explorer: when the typing is over, an AI takes the pointer and tests the finished page ----------
+   The preview page does not run scripts, so the explorer works with what CSS alone can do: scrolling, hovering,
+   menus built on checkboxes / labels, <details>, anchor links and typing into fields. :hover and :focus rules are
+   rewritten into classes (see rewriteCss) so the pointer's hover is really visible in the video. */
+const EX={on:false,plan:null,st:null,key:'',i:0,sc:null,total:0};
+const exInit=()=>({hover:-1,focus:-1,checked:{},open:{},vals:{}});
+const exKey=()=>{const s=EX.st;return s.hover+'|'+s.focus+'|'+JSON.stringify(s.checked)+JSON.stringify(s.open)+JSON.stringify(s.vals)};
+EX.st=exInit();EX.key=exKey();
+function applyEx(d){
+  const els=[...d.body.querySelectorAll('*')],s=EX.st;
+  for(let e=els[s.hover];e&&e!==d.documentElement;e=e.parentElement)e.classList.add('vsv-h');
+  if(els[s.focus]){els[s.focus].classList.add('vsv-f');for(let e=els[s.focus];e&&e!==d.documentElement;e=e.parentElement)e.classList.add('vsv-fw')}
+  for(const k in s.checked){const e=els[k];if(!e)continue;if(s.checked[k]){e.setAttribute('checked','');e.checked=true}else{e.removeAttribute('checked');e.checked=false}}
+  for(const k in s.open){const e=els[k];if(e)s.open[k]?e.setAttribute('open',''):e.removeAttribute('open')}
+  for(const k in s.vals){const e=els[k];if(!e)continue;e.setAttribute('value',s.vals[k]);e.value=s.vals[k];if(e.localName==='textarea')e.textContent=s.vals[k]}
+}
+/* what a click on element `id` does to the page, changing `st`; returns {scrollY} when it is an in-page link */
+function exEffect(d,els,id,st,topOf){
+  const e=els[id],r={};if(!e)return r;
+  let t=e;
+  if(e.localName==='label'){const f=e.getAttribute('for');t=(f&&d.getElementById(f))||e.querySelector('input,select,textarea')||e}
+  const ti=els.indexOf(t);
+  if(t.localName==='input'){
+    const ty=(t.getAttribute('type')||'text').toLowerCase();
+    if(ty==='checkbox')st.checked[ti]=!(ti in st.checked?st.checked[ti]:t.hasAttribute('checked'));
+    else if(ty==='radio'){const nm=t.getAttribute('name');if(nm)els.forEach((x,i)=>{if(x.localName==='input'&&(x.getAttribute('type')||'').toLowerCase()==='radio'&&x.getAttribute('name')===nm)st.checked[i]=false});st.checked[ti]=true}
+    else if(!/^(button|submit|reset|image|file|color|range|hidden)$/.test(ty))st.focus=ti;
+  }else if(t.localName==='textarea'||t.localName==='select')st.focus=ti;
+  const sm=e.localName==='summary'?e:(e.closest&&e.closest('summary'));
+  if(sm&&sm.parentElement&&sm.parentElement.localName==='details'){const di=els.indexOf(sm.parentElement);st.open[di]=!(di in st.open?st.open[di]:sm.parentElement.hasAttribute('open'))}
+  const a=e.localName==='a'?e:(e.closest&&e.closest('a')),h=a&&a.getAttribute('href');
+  if(h&&h[0]==='#'){const g=h.length>1?d.getElementById(h.slice(1)):null;r.scrollY=g?topOf(g):0}
+  return r;
+}
+function collectEls(d){
+  d.documentElement.style.transform='';
+  const W=d.defaultView,els=[...d.body.querySelectorAll('*')],list=[];
+  els.forEach((e,i)=>{
+    const tag=e.localName;
+    if(!(/^(a|button|input|select|textarea|label|summary)$/.test(tag)||e.hasAttribute('tabindex')||e.getAttribute('role')==='button'||W.getComputedStyle(e).cursor==='pointer'))return;
+    if(tag==='input'&&e.getAttribute('type')==='hidden')return;
+    const r=e.getBoundingClientRect();if(r.width<4||r.height<4)return;
+    list.push({id:i,tag,text:(e.getAttribute('aria-label')||e.getAttribute('title')||e.textContent||e.getAttribute('placeholder')||e.getAttribute('type')||'').replace(/\s+/g,' ').trim().slice(0,40),x:Math.round(r.left),y:Math.round(r.top),w:Math.round(r.width),h:Math.round(r.height)});
+  });
+  return{els,list:list.slice(0,70),pageH:Math.max(d.documentElement.scrollHeight,932)};
+}
+const PROVIDERS={
+  anthropic:{label:'Anthropic',model:'claude-sonnet-5-5'},
+  openai:{label:'OpenAI',model:'gpt-4o-mini'},
+  gemini:{label:'Google Gemini',model:'gemini-2.5-flash'},
+  openrouter:{label:'OpenRouter',model:'openrouter/auto'},
+  groq:{label:'Groq',model:'meta-llama/llama-4-scout-17b-16e-instruct'},   // the explorer needs a model that can see images
+  custom:{label:'Custom (OpenAI-compatible)',model:''}
+};
+const EX_SYS='You are testing a web page that someone has just finished coding. You see a screenshot of it in a phone-sized window and a list of its interactive elements with page coordinates. Explore it like a curious visitor so the whole page gets checked: scroll through every section, hover over and click navigation links, menus (including a hamburger menu if the layout shows one), buttons, accordions and form fields, and type into inputs. Do one action at a time. Do not repeat an action. Call "finish" once you have seen everything. Reply with ONLY one JSON object and nothing else, for example {"action":"click","id":12,"note":"opening the menu"}. Fields: action ("hover", "click", "scroll", "type" or "finish"); id (element id from the list, for hover, click and type); scroll_to (page y in pixels, for scroll); text (what to type, for type); note (one short sentence about what you are checking).';
+/* https://host -> https://host/v1/chat/completions ; https://host/v1 -> .../v1/chat/completions */
+function customUrl(base){
+  let b=(base||'').trim().replace(/\/+$/,'');if(/\/chat\/completions$/.test(b))return b;
+  let u;try{u=new URL(b)}catch{throw new Error('The base URL is not valid')}
+  if(!u.pathname||u.pathname==='/')b=b.replace(/\/+$/,'')+'/v1';
+  return b+'/chat/completions';
+}
+function aiProblem(c){
+  if(c.provider!=='custom'&&!c.key)return 'Add your API key';
+  if(!c.model)return 'Enter a model name';
+  if(c.provider==='custom'&&!c.baseUrl)return 'Enter the base URL of your server';
+  return '';
+}
+/* one request per provider, with the screenshot attached (img = base64 JPEG, or null for a plain text test) */
+function aiRequest(c,img,info,sys=EX_SYS){
+  const H={'content-type':'application/json'};
+  if(c.provider==='anthropic'){
+    H['x-api-key']=c.key;H['anthropic-version']='2023-06-01';H['anthropic-dangerous-direct-browser-access']='true';
+    const content=[];if(img)content.push({type:'image',source:{type:'base64',media_type:'image/jpeg',data:img}});content.push({type:'text',text:info});
+    return{url:'https://api.anthropic.com/v1/messages',headers:H,body:{model:c.model,max_tokens:300,system:sys,messages:[{role:'user',content}]}};
+  }
+  if(c.provider==='gemini'){
+    H['x-goog-api-key']=c.key;                                          // in a header, never in the URL
+    const parts=[];if(img)parts.push({inline_data:{mime_type:'image/jpeg',data:img}});parts.push({text:info});
+    return{url:'https://generativelanguage.googleapis.com/v1beta/models/'+encodeURIComponent(c.model.replace(/^models\//,''))+':generateContent',headers:H,
+      body:{contents:[{role:'user',parts}],systemInstruction:{parts:[{text:sys}]},generationConfig:{maxOutputTokens:300}}};
+  }
+  if(c.key)H.authorization='Bearer '+c.key;                             // OpenAI, OpenRouter, Groq and custom servers
+  if(c.provider==='openrouter')H['x-title']='VS Vid';
+  const content=[{type:'text',text:info}];if(img)content.push({type:'image_url',image_url:{url:'data:image/jpeg;base64,'+img}});
+  const body={model:c.model,messages:[{role:'system',content:sys},{role:'user',content:img?content:info}]};
+  body[c.provider==='openai'?'max_completion_tokens':'max_tokens']=300;  // newer OpenAI models reject max_tokens
+  const url={openai:'https://api.openai.com/v1/chat/completions',openrouter:'https://openrouter.ai/api/v1/chat/completions',groq:'https://api.groq.com/openai/v1/chat/completions'}[c.provider]||customUrl(c.baseUrl);
+  return{url,headers:H,body};
+}
+function aiText(c,j){
+  if(c.provider==='anthropic')return(j.content||[]).filter(b=>b.type==='text').map(b=>b.text).join('');
+  if(c.provider==='gemini'){
+    const parts=j.candidates&&j.candidates[0]&&j.candidates[0].content&&j.candidates[0].content.parts;
+    if(!parts){const why=j.promptFeedback&&j.promptFeedback.blockReason;if(why)throw new Error('Gemini blocked the request ('+why+')');return ''}
+    return parts.map(x=>x.text||'').join('');
+  }
+  const m=j.choices&&j.choices[0]&&j.choices[0].message,ct=m&&m.content;
+  return typeof ct==='string'?ct:Array.isArray(ct)?ct.map(x=>x&&x.text||'').join(''):'';
+}
+function parseAction(t){
+  t=(t||'').replace(/```(?:json)?/gi,'');const i=t.indexOf('{');
+  if(i>=0){let d=0,q=false,esc=false;
+    for(let k=i;k<t.length;k++){const ch=t[k];
+      if(q){if(esc)esc=false;else if(ch==='\\')esc=true;else if(ch==='"')q=false}
+      else if(ch==='"')q=true;else if(ch==='{')d++;
+      else if(ch==='}'&&--d===0){try{const o=JSON.parse(t.slice(i,k+1));if(o&&typeof o==='object')return normAction(o)}catch{}break}}}
+  throw new Error('The AI did not answer with an action');
+}
+function normAction(o){
+  const a=String(o.action||'').toLowerCase(),n=v=>v==null||v===''?undefined:Math.round(+v);
+  return{action:['hover','click','scroll','type','finish'].includes(a)?a:'scroll',id:n(o.id),scroll_to:n(o.scroll_to),text:o.text==null?undefined:String(o.text),note:o.note};
+}
+async function aiCall(c,img,info,sys){
+  const bad=aiProblem(c);if(bad)throw new Error(bad);
+  const q=aiRequest(c,img,info,sys),scrub=m=>c.key?String(m).split(c.key).join('…'):String(m);
+  let r;try{r=await net(q.url,{method:'POST',headers:q.headers,body:JSON.stringify(q.body),timeout:60000})}catch(e){throw new Error(scrub(e.message))}
+  let j;try{j=JSON.parse(new TextDecoder().decode(r.bytes))}catch{throw new Error('The server sent something unreadable (status '+r.status+')')}
+  if(r.status>=400){const e=j.error;throw new Error(scrub((e&&(e.message||(typeof e==='string'&&e)))||j.message||('API error '+r.status)))}
+  return aiText(c,j);
+}
+const askAI=async(c,img,info)=>parseAction(await aiCall(c,img,info));
+async function aiTest(c){   // a tiny text-only request: checks the key, the model name and the answer format
+  const t=await aiCall(c,null,'Test. Answer with exactly this JSON and nothing else: {"action":"finish"}');
+  parseAction(t);return true;
+}
+/* the loop: look, ask, work out what happens, and write it down as a timeline the recording plays back */
+async function exploreLoop(c){
+  const plan=[];let T=.6,py=0,st=exInit(),lastSig='',warn='';const hist=[];
+  const snap=()=>JSON.parse(JSON.stringify(st));
+  const scrollTo=ny=>{ny=Math.max(0,Math.min(c.maxScroll,Math.round(ny)));if(Math.abs(ny-py)<8)return;
+    st.hover=-1;const dur=Math.max(.9,Math.min(2.4,Math.abs(ny-py)/650+.6));
+    plan.push({t:T,type:'scroll',from:py,to:ny,dur,st:snap()});T+=dur+.35;py=ny};
+  for(let n=0;n<c.steps;n++){
+    c.onMsg(n,c.steps);
+    const L=await c.look(st,py);
+    const info=`The page is 860px wide and ${L.pageH}px tall. The screenshot shows y=${py} to y=${py+932}. Step ${n+1} of ${c.steps}.\nInteractive elements (id | tag | text | x,y,w,h in page pixels):\n`+L.list.map(e=>`${e.id} | ${e.tag} | "${e.text}" | ${e.x},${e.y},${e.w},${e.h}`).join('\n')+'\nDone so far: '+(hist.length?hist.join('; '):'nothing yet')+'.';
+    let a;try{a=await c.ask(L.img,info)}catch(e){if(!plan.length)throw e;warn=e.message;break}
+    if(a.action==='finish')break;
+    const el=L.list.find(e=>e.id===a.id);let act=a.action;
+    const sig=act+'|'+(a.id??'')+'|'+(a.scroll_to??'');
+    if(sig===lastSig||(act!=='scroll'&&!el)){if(py>=c.maxScroll-8)break;act='scroll';a={...a,scroll_to:py+700}}   // a repeat or a made-up id: just look further down
+    lastSig=sig;
+    if(act==='scroll'){scrollTo(a.scroll_to??py+700);hist.push('scrolled to y='+py)}
+    else{
+      const cy=el.y+el.h/2;if(cy-py<70||cy-py>860)scrollTo(cy-466);
+      st.hover=-1;plan.push({t:T,type:'move',x:el.x+el.w/2,y:el.y+el.h/2-py,dur:.85,st:snap()});T+=.95;
+      st.hover=el.id;plan.push({t:T,type:'hover',st:snap()});T+=act==='hover'?1.2:.35;
+      if(act==='click'||act==='type'){
+        const ef=c.effect(el.id,st);
+        plan.push({t:T,type:'click',st:snap()});T+=.4;
+        if(ef.scrollY!=null)scrollTo(ef.scrollY-70);
+        if(act==='type'&&a.text){const tx=String(a.text).slice(0,40);for(let k=1;k<=tx.length;k++){st.vals[el.id]=tx.slice(0,k);plan.push({t:T,type:'key',st:snap()});T+=.08+Math.random()*.07}T+=.5}
+        T+=.5}
+      hist.push(act+' "'+el.text+'"'+(act==='type'?' with "'+a.text+'"':''));
+    }
+  }
+  return{plan,total:plan.length?T+1.2:0,warn};
+}
+function previewSvgText(d){
+  const xml=new XMLSerializer().serializeToString(d.documentElement);
+  return `<svg xmlns="http://www.w3.org/2000/svg" width="860" height="932"><foreignObject width="100%" height="100%">${xml}</foreignObject></svg>`;
+}
+async function shotB64(d,py){
+  d.documentElement.style.transform=py?`translateY(${-py}px)`:'';
+  const im=new Image();await new Promise((ok,no)=>{im.onload=ok;im.onerror=()=>no(new Error('Could not draw the page for the AI'));im.src='data:image/svg+xml;charset=utf-8,'+encodeURIComponent(previewSvgText(d))});
+  const c=document.createElement('canvas');c.width=640;c.height=Math.round(640*932/860);
+  const x=c.getContext('2d');x.fillStyle='#fff';x.fillRect(0,0,c.width,c.height);x.drawImage(im,0,0,c.width,c.height);
+  return c.toDataURL('image/jpeg',.75).split(',')[1];
+}
+async function explore(last,cfg,say){
+  const hold={};EX.on=true;
+  const r=await exploreLoop({steps:cfg.steps,maxScroll,
+    onMsg:(n,N)=>say(`AI is exploring the page… step ${n+1} of ${N}`),
+    look:async(st,py)=>{EX.st=JSON.parse(JSON.stringify(st));EX.key=exKey();const d=loadDoc(last);hold.d=d;
+      const c=collectEls(d);hold.els=c.els;return{list:c.list,pageH:c.pageH,img:await shotB64(d,py)}},
+    effect:(id,st)=>{hold.d.documentElement.style.transform='';return exEffect(hold.d,hold.els,id,st,e=>e.getBoundingClientRect().top)},
+    ask:(img,info)=>askAI(cfg,img,info)});
+  EX.st=exInit();EX.key=exKey();domKey='';
+  return r;
+}
+/* playback while recording: u = seconds since the typing finished, t = recording clock */
+function exStart(){EX.i=0;EX.sc=null;EX.st=exInit();EX.key=exKey()}
+function exStep(u,t){
+  const P=EX.plan;
+  while(EX.i<P.length&&u>=P[EX.i].t){
+    const ev=P[EX.i++];
+    if(ev.st){EX.st=JSON.parse(JSON.stringify(ev.st));EX.key=exKey()}
+    if(ev.type==='move')mvTo(1060+ev.x,120+ev.y,t,ev.dur);
+    if(ev.type==='click')ripple(M.x,M.y,t);
+    if(ev.type==='scroll')EX.sc={from:ev.from,to:ev.to,t0:u,dur:ev.dur};
+  }
+  if(EX.sc){const k=Math.min(1,(u-EX.sc.t0)/EX.sc.dur);PS=EX.sc.from+(EX.sc.to-EX.sc.from)*(k*k*(3-2*k));if(k>=1){PS=EX.sc.to;EX.sc=null}}
+}
+
 /* ---------- the pointer: wanders, selects text, clicks tabs ---------- */
 const M={x:1500,y:700,fx:1500,fy:700,tx:1500,ty:700,cx:1500,cy:700,t0:0,d:.01,init:0,next:0,job:null,hl:null,down:false,rip:[],tabT:0,tabClicked:0,selKey:'',clickAt:0,post:0,file:''};
 function mvTo(x,y,t,dur){y=Math.min(y,1030);M.fx=M.x;M.fy=M.y;M.tx=x;M.ty=y;M.t0=t;M.d=dur;const dx=x-M.x,dy=y-M.y,len=Math.hypot(dx,dy)||1,off=(Math.random()-.5)*.3*len;M.cx=(M.fx+x)/2-dy/len*off;M.cy=(M.fy+y)/2+dx/len*off}
@@ -288,6 +619,7 @@ function mouse(s,t,E){
     if(!M.tabClicked&&t-M.tabT>.9){M.tabClicked=1;ripple(M.x,M.y,t)}
   }else{M.tabT=0;M.tabClicked=0}
   if(s.tab){}
+  else if(POST&&EX.plan){}                                                 // the AI explorer moves the pointer (exStep)
   else if(POST){                                                     // typing is done: rest over the preview while it scrolls
     if(!M.post){M.post=1;M.job=null;M.hl=null;M.down=false;mvTo(1480,560,t,1);M.next=t+2}
     else if(t>M.next){mvTo(1250+Math.random()*450,300+Math.random()*500,t,1+Math.random()*.7);M.next=t+1.8+Math.random()*1.4}
@@ -417,18 +749,64 @@ function draw(s,t){
   drawPointer(t);
 }
 
+/* ---------- settings, picked files ---------- */
+const ls=k=>{try{return localStorage.getItem('vsv_'+k)}catch{return null}},lset=(k,v)=>{try{localStorage.setItem('vsv_'+k,v)}catch{}};
+function aiLoad(){const p=$('aiProv').value;
+  $('aiKey').value=ls('aiKey_'+p)||'';$('aiModel').value=ls('aiModel_'+p)||'';$('aiModel').placeholder=PROVIDERS[p].model||'model name';
+  $('aiBaseRow').style.display=p==='custom'?'':'none'}
+function aiCfg(){const p=$('aiProv').value;
+  return{provider:p,key:$('aiKey').value.trim(),model:$('aiModel').value.trim()||PROVIDERS[p].model,baseUrl:$('aiBase').value.trim(),steps:+$('aiSteps').value}}
+(function(){
+  const p=ls('aiProv');if(p&&PROVIDERS[p])$('aiProv').value=p;
+  $('base').value=ls('base')||'';$('aiBase').value=ls('aiBase')||'';if(ls('aiSteps'))$('aiSteps').value=ls('aiSteps');
+  aiLoad();
+  $('base').addEventListener('change',()=>lset('base',$('base').value));
+  $('aiBase').addEventListener('change',()=>lset('aiBase',$('aiBase').value));
+  $('aiSteps').addEventListener('change',()=>lset('aiSteps',$('aiSteps').value));
+  $('aiProv').addEventListener('change',()=>{lset('aiProv',$('aiProv').value);aiLoad();$('aimsg').textContent=''});
+  $('aiKey').addEventListener('change',()=>lset('aiKey_'+$('aiProv').value,$('aiKey').value.trim()));
+  $('aiModel').addEventListener('change',()=>lset('aiModel_'+$('aiProv').value,$('aiModel').value.trim()));
+  const on=ls('aiOn');if(on!=null)$('aiOn').checked=on==='1';
+  $('aiOn').addEventListener('change',()=>lset('aiOn',$('aiOn').checked?'1':'0'));
+  $('aiTestBtn').onclick=async()=>{const c=aiCfg(),bad=aiProblem(c);if(bad){$('aimsg').textContent=bad+'.';return}
+    lset('aiKey_'+c.provider,c.key);lset('aiModel_'+c.provider,$('aiModel').value.trim());lset('aiBase',c.baseUrl);
+    $('aimsg').textContent='Testing…';$('aiTestBtn').disabled=true;
+    try{await aiTest(c);$('aimsg').textContent='It works: '+PROVIDERS[c.provider].label+' answered using '+c.model+'.'}catch(e){$('aimsg').textContent='Did not work: '+e.message}
+    $('aiTestBtn').disabled=false};
+})();
+$('assets').onchange=async()=>{
+  $('amsg').textContent='Reading files…';
+  try{const n=await pickFiles([...$('assets').files]);$('amsg').textContent=n?n+' file(s) ready.':''}
+  catch(e){$('amsg').textContent='Could not read the files: '+e.message}
+};
 /* ---------- record ---------- */
 let stopNow=false,blob=null,ext='webm';
 $('stop').onclick=()=>stopNow=true;
 $('go').onclick=async()=>{
   if(!window.MediaRecorder||!cv.captureStream){$('msg').textContent='This browser cannot record video. Try Chrome.';return}
+  const ac=new AudioContext();ac.resume();$('go').disabled=true;
+  const say=m=>{$('msg').textContent=m};
+  try{const miss=await loadAssets($('src').value,{base:$('base').value,say});
+    $('amsg').textContent=miss.length?`${miss.length} file(s) could not be loaded, for example ${miss.slice(0,2).join(' and ')}`:(ASSETS.size||PICKED.size?'Fonts, icons and images loaded.':'');
+  }catch(e){say('Could not load fonts and images: '+e.message)}
   const speed=+$('speed').value,parsed=parse($('src').value),steps=script(parsed,speed,+$('tweak').value,+$('mist').value);
   const typed=steps.reduce((a,s)=>a+s.d,0);
   setSize(+$('tsz').value||1.6);
   resetMouse();POST=false;PS=0;const sd=measureScroll(steps.at(-1)),total=typed;
+  EX.plan=null;EX.on=false;
+  if($('aiOn').checked){
+    const cfg=aiCfg(),bad=aiProblem(cfg);
+    if(bad)say(bad+' to use the AI explorer. Recording without it.');
+    else try{
+      const r=await explore(steps.at(-1),cfg,say);
+      if(r.plan.length){EX.plan=r.plan;EX.total=r.total;EX.on=true;sd.total=r.total}
+      if(r.warn)say('The AI stopped early: '+r.warn);
+    }catch(e){EX.on=false;say('The AI explorer failed: '+e.message+'. Recording without it.')}
+  }
+  exStart();
   cv.width=+$('res').value;cv.height=cv.width*9/16;
   $('go').disabled=true;$('save').disabled=true;$('stop').disabled=false;stopNow=false;img=null;domKey='';busy=false;SCR={html:0,css:0};LAST=0;window.VSVid&&VSVid.recording(true);$('pbar').style.width='0%';
-  const ac=new AudioContext(),out=ac.createMediaStreamDestination();await ac.resume();
+  const out=ac.createMediaStreamDestination();await ac.resume();
   const silent=ac.createConstantSource();silent.offset.value=0;silent.connect(out);silent.start();
   const noise=ac.createBuffer(1,ac.sampleRate*.03,ac.sampleRate),n=noise.getChannelData(0);
   for(let i=0;i<n.length;i++)n[i]=(Math.random()*2-1)*Math.exp(-i/180)*.2;
@@ -454,7 +832,7 @@ $('go').onclick=async()=>{
     if(stopNow){rec.stop();return}
     if(t<total+sd.total){
       let typedNow=false;while(t>end&&i<steps.length-1){end+=steps[++i].d;typedNow=typedNow||steps[i].key}
-      POST=t>=total;PS=POST?scrollAt(t-total,sd.D):0;
+      POST=t>=total;if(POST&&EX.plan)exStep(t-total,t);else PS=POST?scrollAt(t-total,sd.D):0;
       if(typedNow&&t-lastClick>.07){const b=ac.createBufferSource();b.buffer=noise;b.connect(out);b.start();lastClick=t}
       renderPreview(steps[i],t);draw(steps[i],t);
       $('msg').textContent=`Recording ${Math.floor(t)}s of ${Math.ceil(total+sd.total)}s`;$('pbar').style.width=Math.min(100,t/(total+sd.total)*100)+'%';
