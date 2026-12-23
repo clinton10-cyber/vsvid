@@ -359,8 +359,13 @@ $('go').onclick=async()=>{
     try{await new Promise((ok,no)=>{logo[isV?'onloadeddata':'onload']=ok;logo.onerror=no});if(isV)ac.createMediaElementSource(logo).connect(out)}
     catch{logo=null;$('msg').textContent='Could not read the logo file, recording without it.'}}
   const stream=new MediaStream([...cv.captureStream(30).getTracks(),...out.stream.getAudioTracks()]);
-  const mime=['video/mp4;codecs=avc1.42E028,mp4a.40.2','video/mp4','video/webm;codecs=vp9,opus','video/webm'].find(m=>MediaRecorder.isTypeSupported(m));
-  ext=mime.includes('mp4')?'mp4':'webm';
+  // Prefer WebM on Android/WebView — MP4 frequently produces incomplete files there
+  const preferWebm = /Android/i.test(navigator.userAgent) || !!window.VSVid;
+  const candidates = preferWebm
+    ? ['video/webm;codecs=vp9,opus','video/webm','video/mp4','video/mp4;codecs=avc1.42E028,mp4a.40.2']
+    : ['video/mp4;codecs=avc1.42E028,mp4a.40.2','video/mp4','video/webm;codecs=vp9,opus','video/webm'];
+  const mime = candidates.find(m => MediaRecorder.isTypeSupported(m)) || 'video/webm';
+  ext = mime.includes('mp4') ? 'mp4' : 'webm';
   const rec=new MediaRecorder(stream,{mimeType:mime,videoBitsPerSecond:cv.width>=1920?14e6:9e6}),chunks=[];
   rec.ondataavailable=e=>chunks.push(e.data);
   rec.onstop=()=>{POST=false;PS=0;blob=new Blob(chunks,{type:mime});$('go').disabled=false;$('stop').disabled=true;$('save').disabled=false;$('pbar').style.width='100%';window.VSVid&&VSVid.recording(false);$('msg').textContent='Done. Tap Save video.';ac.close()};
