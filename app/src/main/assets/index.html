@@ -238,22 +238,11 @@ function mouse(s,t,E){
         if(j.back&&t>j.bt){ripple(M.x,M.y,t);M.hl=null;M.job=null;M.next=t+2+Math.random()*2.5}
       }
     }else if(t>M.next){
-      const el=[];for(let i=0;i<E.all.length;i++){const ry=E.start[i]-E.sc;if(i===s.line||ry<0||ry>E.rows-1||!E.all[i].trim())continue;el.push(i)}
-      let done=false;
-      if(el.length&&Math.random()<.6){
-        const i=pick(el),toks=E.Ls[i].rows[0].filter(tk=>tk.t.trim());
-        if(toks.length){
-          g.font=MONO;const lead=tk=>g.measureText(tk.t.match(/^\s*/)[0]).width,w=tk=>g.measureText(tk.t.replace(/\s+$/,'')).width;
-          let a=toks[0],b=toks[toks.length-1],x0=a.x+lead(a),x1=b.x+w(b),word=false;
-          if(toks.length>2&&Math.random()<.5){const k=pick(toks);x0=k.x+lead(k);x1=k.x+w(k);word=true}
-          if(x1-x0>6){M.job={file:s.file,line:i,x0,x1,word,t0:t};done=true}
-        }
-      }
+      let done=false;                                                  // no random highlighting: only what is being written gets selected
       if(!done){                                                     // just wander (read along, look at the preview...)
         const r=Math.random();let tx,ty;
-        if(r<.4){tx=E.cx+Math.random()*520;ty=110+Math.random()*820}
-        else if(r<.7&&E.curY!=null){tx=E.curX+10+Math.random()*140;ty=E.curY-20+Math.random()*90}
-        else{tx=1100+Math.random()*700;ty=170+Math.random()*700}
+        if(r<.75&&E.curY!=null){tx=E.curX+20+Math.random()*220;ty=E.curY-60+Math.random()*150}   // hover near the line being typed
+        else{tx=1100+Math.random()*700;ty=170+Math.random()*700}                                  // or glance at the preview
         mvTo(tx,ty,t,.8+Math.random()*.8);M.next=t+1.6+Math.random()*1.8;
       }
     }
