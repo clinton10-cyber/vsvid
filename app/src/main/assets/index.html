@@ -1,0 +1,280 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Code Video Maker</title>
+<meta name="claude:search" content="Paste an HTML file with a style block and record a video of it being typed in a VS Code style editor with a live preview. A coding timelapse or typing animation generator with human-like value tweaking.">
+<style>
+:root{--bg:#0d0f14;--card:#161922;--line:#252a36;--fg:#e8ebf2;--mut:#8b93a5;--acc:#0a84ff;--acc2:#5e5ce6;--ok:#30d158;color-scheme:dark}
+*{box-sizing:border-box}
+html,body{margin:0;background:var(--bg);color:var(--fg);font:15px/1.45 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;-webkit-text-size-adjust:100%;-webkit-tap-highlight-color:transparent}
+body{min-height:100vh;max-width:980px;margin:0 auto;padding:calc(env(safe-area-inset-top,0px) + 14px) 14px calc(env(safe-area-inset-bottom,0px) + 28px)}
+header{display:flex;align-items:center;gap:12px;margin:2px 2px 16px}
+header svg{width:46px;height:46px;flex:none}
+header h1{font-size:21px;margin:0;letter-spacing:-.01em;font-weight:700}
+header p{margin:2px 0 0;color:var(--mut);font-size:13px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:18px;padding:15px;margin-bottom:12px}
+.card h3{margin:0 0 10px;font-size:12px;text-transform:uppercase;letter-spacing:.09em;color:var(--mut);font-weight:700}
+textarea{display:block;width:100%;height:250px;font:13px/1.5 ui-monospace,Menlo,Consolas,monospace;background:#0a0c10;color:#d7dde8;border:1px solid var(--line);border-radius:12px;padding:12px;resize:vertical;tab-size:2}
+textarea:focus,select:focus,input:focus{outline:2px solid var(--acc);outline-offset:1px}
+.grid{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+@media(max-width:560px){.grid{grid-template-columns:1fr}}
+label{display:flex;flex-direction:column;gap:6px;font-size:13px;color:var(--mut)}
+select,input[type=file]{font:inherit;font-size:15px;color:var(--fg);background:#0a0c10;border:1px solid var(--line);border-radius:12px;padding:11px 12px;width:100%;min-height:46px}
+.row{display:flex;gap:10px;flex-wrap:wrap}
+button{flex:1 1 140px;font:inherit;font-weight:700;font-size:15px;border:0;border-radius:14px;padding:15px 18px;color:#fff;background:var(--acc);cursor:pointer;min-height:50px}
+button.ghost{background:#262b36;color:var(--fg)}
+button.ok{background:var(--ok);color:#052e16}
+button:disabled{opacity:.35;cursor:default}
+.bar{height:6px;background:#252a36;border-radius:9px;overflow:hidden;margin-top:14px}
+.bar i{display:block;height:100%;width:0;background:linear-gradient(90deg,var(--acc),var(--acc2));transition:width .3s}
+#msg{color:var(--mut);font-size:13px;margin-top:10px;min-height:1.4em}
+.preview{padding:0;overflow:hidden;background:#000}
+canvas{width:100%;height:auto;display:block;background:#1e1e1e}
+</style>
+</head>
+<body>
+<header>
+  <svg viewBox="0 0 108 108" aria-hidden="true"><rect width="108" height="108" rx="24" fill="#F1EFE8"/><g fill="none" stroke="#121212" stroke-linecap="round"><g transform="rotate(-24 54 54)"><ellipse cx="54" cy="54" rx="30" ry="10" stroke-width="2.6"/></g><circle cx="54" cy="54" r="16" stroke-width="3.4"/><path d="M54 38C46 46 46 62 54 70M54 38C62 46 62 62 54 70M38 54H70" stroke-width="2.2"/></g></svg>
+  <div><h1>VS Vid</h1><p>Type your code, get a coding video</p></div>
+</header>
+<section class="card"><h3>Your HTML and CSS</h3>
+  <textarea id="src" spellcheck="false">&lt;style&gt;
+body { background: #111827; display: flex; justify-content: center; align-items: center; height: 100vh; margin: 0; }
+.card { width: 320px; padding: 30px; border-radius: 20px; background: linear-gradient(135deg, #7c3aed, #06b6d4); text-align: center; }
+h1 { color: white; font-size: 34px; margin: 0 0 12px; }
+.dot { width: 60px; height: 60px; margin: auto; border-radius: 50%; border: 2px solid white; animation: pulse 1s infinite; }
+@keyframes pulse { 50% { transform: scale(1.3); } }
+&lt;/style&gt;
+&lt;div class="card"&gt;
+  &lt;h1&gt;Hello&lt;/h1&gt;
+  &lt;div class="dot"&gt;&lt;/div&gt;
+&lt;/div&gt;</textarea>
+</section>
+<section class="card"><h3>Settings</h3>
+  <div class="grid">
+    <label>Typing speed <select id="speed"><option value="25">Slow</option><option value="50" selected>Normal</option><option value="100">Fast</option><option value="220">Very fast</option></select></label>
+    <label>Value tweaking <select id="tweak"><option value="0">Off</option><option value="0.2">A little</option><option value="0.45" selected>Often</option><option value="1">Every number</option></select></label>
+    <label>Quality <select id="res"><option value="1280">720p</option><option value="1920">1080p (strong device)</option></select></label>
+    <label>Ending logo (optional video or image) <input id="logo" type="file" accept="video/*,image/*"></label>
+  </div>
+</section>
+<section class="card"><h3>Record</h3>
+  <div class="row"><button id="go">Generate video</button><button id="stop" class="ghost" disabled>Finish now</button><button id="save" class="ok" disabled>Save video</button></div>
+  <div class="bar"><i id="pbar"></i></div>
+  <div id="msg">Keep this screen open while it records. It keeps going if you switch apps.</div>
+</section>
+<section class="card preview"><canvas id="cv" width="1280" height="720"></canvas></section>
+<iframe id="fr" sandbox="allow-same-origin" style="position:fixed;left:-9999px;width:860px;height:932px" title="preview"></iframe>
+<script>
+const $=id=>document.getElementById(id), cv=$('cv'), g=cv.getContext('2d');
+const rnd=(a,b)=>a+Math.random()*(b-a);
+
+/* ---------- parse the pasted file ---------- */
+function splitTop(s){ // top-level CSS blocks
+  const out=[];let d=0,st=0,q='';
+  for(let i=0;i<s.length;i++){const c=s[i];
+    if(q){if(c==='\\')i++;else if(c===q)q='';continue}
+    if(c==='"'||c==="'")q=c;else if(c==='{')d++;
+    else if(c==='}'){if(--d<=0){out.push(s.slice(st,i+1).trim());st=i+1;d=0}}
+    else if(c===';'&&!d){out.push(s.slice(st,i+1).trim());st=i+1}}
+  if(s.slice(st).trim())out.push(s.slice(st).trim()+(d?'}'.repeat(d):''));
+  return out;
+}
+function decls(s){const a=[];let d=0,q='',st=0;
+  for(let i=0;i<=s.length;i++){const c=s[i];
+    if(q){if(c===q)q='';if(i<s.length)continue}
+    if(c==='"'||c==="'")q=c;else if(c==='(')d++;else if(c===')')d--;
+    if(i===s.length||(c===';'&&!d)){const t=s.slice(st,i).trim();if(t)a.push(t);st=i+1}}
+  return a;
+}
+function format(rule,pad=''){
+  const i=rule.indexOf('{');if(i<0)return pad+rule;
+  const head=rule.slice(0,i).trim().replace(/\s+/g,' '),body=rule.slice(i+1,rule.lastIndexOf('}'));
+  const inner=body.includes('{')?splitTop(body).map(r=>format(r,pad+'  ')):decls(body).map(x=>pad+'  '+x.replace(/\s*\n\s*/g,' ')+';');
+  return pad+head+' {\n'+inner.join('\n')+'\n'+pad+'}';
+}
+function parse(text){
+  const doc=new DOMParser().parseFromString(text,'text/html');
+  const css=[...doc.querySelectorAll('style')].map(s=>s.textContent).join('\n').replace(/\/\*[\s\S]*?\*\//g,'');
+  doc.querySelectorAll('style,script,link,meta,title').forEach(e=>e.remove());
+  const rules=splitTop(css).map((r,i)=>({i,text:format(r),sel:r.split('{')[0].trim(),done:false}));
+  const lines=[];
+  (function walk(node,pad){for(const n of node.childNodes){
+    if(n.nodeType===3){const t=n.textContent.trim();if(t)lines.push({s:pad+t.replace(/&/g,'&amp;').replace(/</g,'&lt;')})}
+    if(n.nodeType!==1)continue;
+    const full=n.outerHTML, open=full.match(/^<(?:"[^"]*"|'[^']*'|[^>])*>/)[0];
+    if(n.localName==='svg'||![...n.children].length)lines.push({s:pad+full.replace(/\n\s*/g,' '),el:n});
+    else{lines.push({s:pad+open,el:n});walk(n,pad+'  ');lines.push({s:pad+'</'+n.localName+'>'})}
+  }})(doc.body,'  ');
+  const attrs=[...doc.body.attributes].map(a=>` ${a.name}="${a.value.replace(/"/g,'&quot;')}"`).join('');
+  return {rules,lines,doc,open:'<body'+attrs+'>'};
+}
+
+/* ---------- build the typing script ---------- */
+function script({rules,lines,doc,open},speed,tweak){
+  const steps=[],html=[],css=new Map();let cur='';
+  const cssText=()=>[...css.keys()].sort((a,b)=>a-b).map(k=>css.get(k)).join('\n');
+  const snap=(file,line,d,key)=>steps.push({d,file,line,key,html:html.join('\n')+(file==='html'?'':''),css:cssText()});
+  function type(file,text,set){
+    for(let i=1;i<=text.length;i++){
+      while(i<text.length&&/\s/.test(text[i-1])&&/\s/.test(text[i]))i++;
+      const line=set(text.slice(0,i));
+      snap(file,line,rnd(.5,1.6)/speed+(Math.random()<.01?rnd(.2,.6):0),true);
+    }
+  }
+  function typeHtml(s){const n=html.push('')-1;type('html',s,v=>{html[n]=v;return html.join('\n').split('\n').length-1});}
+  function typeRule(r){
+    if(r.done)return;r.done=true;
+    let base='';
+    const put=v=>{css.set(r.i,v);const before=[...css.keys()].filter(k=>k<r.i).reduce((n,k)=>n+css.get(k).split('\n').length,0);return before+v.split('\n').length-1};
+    r.text.split('\n').forEach((ln,j)=>{
+      const nl=(j?'\n':''), m=ln.match(/^(\s*[\w-]+:[^#"']*?)(?<![\w.#-])(-?\d*\.?\d+)(px|%|em|rem|deg|s|vh|vw)?(?![\w.])(.*)$/);
+      if(m&&+m[2]!==0&&Math.random()<tweak){
+        const final=+m[2],unit=m[3]||'',dec=(m[2].split('.')[1]||'').length;
+        const start=Math.abs(final)<20&&unit==='px'?50:final*rnd(2,3);
+        type('css',m[1]+start.toFixed(dec)+unit+';',v=>put(base+nl+v));
+        const tries=[start,...[.6,.3,.12].map(f=>final+(start-final)*f*rnd(.6,1.4)*(Math.random()<.3?-.5:1)),final];
+        for(let k=1;k<tries.length;k++){
+          const val=k===tries.length-1?m[2]:tries[k].toFixed(dec);
+          snap('css',put(base+nl+m[1]+tries[k-1].toFixed(dec)+unit+';'),.45,false);steps.at(-1).sel=tries[k-1].toFixed(dec)+unit;
+          type('css',val,v=>put(base+nl+m[1]+v+unit+';'));
+          snap('css',put(base+nl+m[1]+val+unit+';'),rnd(.35,.7),false);
+        }
+        base+=nl+m[1]+m[2]+unit+m[4];put(base);snap('css',put(base),.2,false);
+      }else{type('css',nl+ln,v=>put(base+v));base+=nl+ln}
+    });
+    snap('css',put(base),.6,false);
+    for(const a of rules)if(a.sel.startsWith('@keyframes')&&r.text.includes(a.sel.split(/\s+/)[1]))typeRule(a);
+  }
+  const matches=(el,r)=>{if(r.sel[0]==='@')return false;try{return el.matches(r.sel.replace(/::?(before|after|hover|focus|active)\b/g,'')||'*')}catch{return false}};
+  const global=r=>/^(\*|body|html|:root|@import|@font)/.test(r.sel);
+  typeHtml('<!DOCTYPE html>\n<html>\n');typeHtml(open);
+  let pending=[];
+  const styleNow=()=>{if(!pending.length)return;
+    rules.filter(global).forEach(typeRule);
+    for(const el of pending)rules.filter(r=>matches(el,r)).forEach(typeRule);
+    pending=[];};
+  for(const l of lines){typeHtml(l.s);if(l.el){pending.push(l.el,...l.el.querySelectorAll(l.el.children.length&&!l.s.includes('</')?':not(*)':'*'));if(pending.length>=2)styleNow()}}
+  typeHtml('</body>\n</html>');styleNow();rules.forEach(typeRule);
+  snap('css',steps.at(-1).line,5,false);
+  return steps;
+}
+
+/* ---------- live preview ---------- */
+let img=null,busy=false,anim=[],domKey='';
+function renderPreview(s,t){
+  if(busy)return;
+  const d=$('fr').contentDocument, key=s.html+'\u0000'+s.css, moving=/animation/.test(s.css);
+  if(key===domKey&&!moving)return;
+  if(key!==domKey){
+    domKey=key;
+    const p=new DOMParser().parseFromString(s.html.replace(/<[^>]*$/,''),'text/html');
+    const st=p.createElement('style');st.textContent=s.css;p.head.append(st);
+    d.replaceChild(d.importNode(p.documentElement,true),d.documentElement);
+    anim=moving?[...d.body.querySelectorAll('*'),d.body].map(el=>{const c=d.defaultView.getComputedStyle(el);return c.animationName==='none'?null:{el,delay:c.animationDelay.split(',').map(parseFloat)}}).filter(Boolean):[];
+  }
+  for(const a of anim){a.el.style.animationPlayState='paused';a.el.style.animationDelay=a.delay.map(x=>(x-t)+'s').join(',')}
+  const xml=new XMLSerializer().serializeToString(d.documentElement);
+  const svg=`<svg xmlns="http://www.w3.org/2000/svg" width="860" height="932"><foreignObject width="100%" height="100%">${xml}</foreignObject></svg>`;
+  const next=new Image();busy=true;
+  next.onload=()=>{img=next;busy=false};next.onerror=()=>busy=false;
+  next.src='data:image/svg+xml;charset=utf-8,'+encodeURIComponent(svg);
+}
+
+/* ---------- draw the editor ---------- */
+const MONO='17px Consolas,Menlo,monospace';
+function box(x,y,w,h,c){g.fillStyle=c;g.fillRect(x,y,w,h)}
+function text(s,x,y,c='#ccc',f='17px sans-serif'){g.fillStyle=c;g.font=f;g.fillText(s,x,y);return x+g.measureText(s).width}
+function colored(line,file,x,y){
+  const re=file==='html'?/(<\/?!?[\w-]*|\/?>)|("[^"]*"?)|([\w-]+(?==))|([^<>"=\s]+|\s+|.)/g
+    :/(^\s*[\w-]+(?=:\s))|(#[0-9a-fA-F]{3,8}\b|"[^"]*")|(-?\d*\.?\d+(?:px|%|em|rem|deg|s|vh|vw)?)|([\w-]+(?=\())|([\w-]+|\s+|.)/g;
+  const sel=file==='css'&&/(\{|,)\s*$/.test(line);
+  for(const m of line.matchAll(re)){
+    const c=sel?'#d7ba7d':file==='html'?(m[1]?'#569cd6':m[2]?'#ce9178':m[3]?'#9cdcfe':'#d4d4d4')
+      :(m[1]?'#9cdcfe':m[2]?'#ce9178':m[3]?'#b5cea8':m[4]?'#dcdcaa':'#d4d4d4');
+    x=text(m[0],x,y,c,MONO);if(x>1060)break}
+  return x;
+}
+function draw(s,t){
+  g.setTransform(cv.width/1920,0,0,cv.width/1920,0,0);g.textBaseline='middle';
+  box(0,0,1920,1080,'#1e1e1e');box(0,0,1920,38,'#323233');
+  text('File   Edit   Selection   View   Go   Run   Terminal   Help',20,19);text('project - Visual Studio Code',850,19);
+  box(0,38,56,1014,'#333');['❐','⌕','⑂','▷','⊞'].forEach((c,i)=>text(c,14,75+i*66,'#aaa','30px sans-serif'));
+  box(56,38,230,1014,'#252526');text('EXPLORER',72,64);text('⌄ PROJECT',72,112);
+  box(286,38,774,42,'#252526');
+  ['index.html','style.css'].forEach((n,i)=>{const on=(s.file==='html')===!i;
+    if(on){box(60,132+i*32,222,30,'#37373d');box(286+i*160,38,158,42,'#1e1e1e');box(286+i*160,38,158,2,'#007acc')}
+    text(n,86,147+i*32);text(n+'  ✕',310+i*160,60)});
+  const all=(s.file==='html'?s.html:s.css).split('\n'),first=Math.max(0,Math.min(s.line-28,all.length-36));
+  g.save();g.beginPath();g.rect(286,80,774,972);g.clip();
+  for(let i=first;i<Math.min(all.length,first+38);i++){const y=102+(i-first)*25;
+    text(String(i+1).padStart(3),296,y,'#6e7681',MONO);
+    if(i===s.line&&s.sel){const k=all[i].lastIndexOf(s.sel);if(k>=0){g.font=MONO;box(352+g.measureText(all[i].slice(0,k)).width,y-12,g.measureText(s.sel).width,24,'#264f78')}}
+    const end=colored(all[i],s.file,352,y);
+    if(i===s.line&&(s.key||t%1<.6))box(end+1,y-11,2,22,'#fff')}
+  g.restore();
+  box(1060,38,860,82,'#252526');box(1060,38,200,42,'#1e1e1e');text('◉ Live Preview',1076,60);text('← → ⟳   http://127.0.0.1:5500/index.html',1076,100);
+  box(1060,120,860,932,'#fff');if(img)g.drawImage(img,1060,120,860,932);
+  box(0,1052,1920,28,'#007acc');text(`⑂ main    Ln ${s.line+1}    ${s.file.toUpperCase()}    ◉ Port: 5500`,16,1066,'#fff');
+}
+
+/* ---------- record ---------- */
+let stopNow=false,blob=null,ext='webm';
+$('stop').onclick=()=>stopNow=true;
+$('go').onclick=async()=>{
+  if(!window.MediaRecorder||!cv.captureStream){$('msg').textContent='This browser cannot record video. Try Chrome.';return}
+  const speed=+$('speed').value,parsed=parse($('src').value),steps=script(parsed,speed,+$('tweak').value);
+  const total=steps.reduce((a,s)=>a+s.d,0);
+  cv.width=+$('res').value;cv.height=cv.width*9/16;
+  $('go').disabled=true;$('save').disabled=true;$('stop').disabled=false;stopNow=false;img=null;domKey='';busy=false;window.VSVid&&VSVid.recording(true);$('pbar').style.width='0%';
+  const ac=new AudioContext(),out=ac.createMediaStreamDestination();await ac.resume();
+  const silent=ac.createConstantSource();silent.offset.value=0;silent.connect(out);silent.start();
+  const noise=ac.createBuffer(1,ac.sampleRate*.03,ac.sampleRate),n=noise.getChannelData(0);
+  for(let i=0;i<n.length;i++)n[i]=(Math.random()*2-1)*Math.exp(-i/180)*.2;
+  let logo=null,url=null;const f=$('logo').files[0];
+  if(f){url=URL.createObjectURL(f);const isV=f.type.startsWith('video');logo=document.createElement(isV?'video':'img');logo.src=url;
+    try{await new Promise((ok,no)=>{logo[isV?'onloadeddata':'onload']=ok;logo.onerror=no});if(isV)ac.createMediaElementSource(logo).connect(out)}
+    catch{logo=null;$('msg').textContent='Could not read the logo file, recording without it.'}}
+  const stream=new MediaStream([...cv.captureStream(30).getTracks(),...out.stream.getAudioTracks()]);
+  const mime=['video/mp4;codecs=avc1.42E028,mp4a.40.2','video/mp4','video/webm;codecs=vp9,opus','video/webm'].find(m=>MediaRecorder.isTypeSupported(m));
+  ext=mime.includes('mp4')?'mp4':'webm';
+  const rec=new MediaRecorder(stream,{mimeType:mime,videoBitsPerSecond:6e6}),chunks=[];
+  rec.ondataavailable=e=>chunks.push(e.data);
+  rec.onstop=()=>{blob=new Blob(chunks,{type:mime});$('go').disabled=false;$('stop').disabled=true;$('save').disabled=false;$('pbar').style.width='100%';window.VSVid&&VSVid.recording(false);$('msg').textContent='Done. Tap Save video.';ac.close()};
+  draw(steps[0],0);rec.start(1000);
+  const t0=performance.now();let i=0,end=steps[0].d,lastClick=0,logoStart=0;
+  (function frame(){
+    const t=(performance.now()-t0)/1000;
+    if(stopNow){rec.stop();return}
+    if(t<total){
+      let typed=false;while(t>end&&i<steps.length-1){end+=steps[++i].d;typed=typed||steps[i].key}
+      if(typed&&t-lastClick>.07){const b=ac.createBufferSource();b.buffer=noise;b.connect(out);b.start();lastClick=t}
+      renderPreview(steps[i],t);draw(steps[i],t);
+      $('msg').textContent=`Recording ${Math.floor(t)}s of ${Math.ceil(total)}s`;$('pbar').style.width=Math.min(100,t/total*100)+'%';
+    }else if(logo){
+      if(!logoStart){logoStart=t;logo.play?.()}
+      const w=logo.videoWidth||logo.naturalWidth,h=logo.videoHeight||logo.naturalHeight,k=Math.min(1920/w,1080/h);
+      box(0,0,1920,1080,'#000');g.drawImage(logo,(1920-w*k)/2,(1080-h*k)/2,w*k,h*k);
+      if(logo.play?logo.ended:t-logoStart>3){URL.revokeObjectURL(url);rec.stop();return}
+    }else{rec.stop();return}
+    if(document.hidden)setTimeout(frame,33);else requestAnimationFrame(frame);
+  })();
+};
+$('save').onclick=async()=>{
+  const name='coding-video.'+ext;
+  if(window.VSVid){
+    const r=new FileReader();
+    r.onload=()=>{try{const ok=VSVid.save(name,String(r.result).split(',')[1],blob.type);$('msg').textContent=ok?'Saved to Downloads/VSVid: '+name:'Could not save the video. Check storage permission.'}catch(e){$('msg').textContent='Save failed: '+e}};
+    r.readAsDataURL(blob);return;
+  }
+  try{
+    const dl=window.claude?.use?await window.claude.use('downloads'):null;
+    if(dl)await dl.save({filename:name,data:blob});
+    else{const a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download=name;a.click()}
+  }catch(e){$('msg').textContent='Save did not complete: '+(e.message||e.code)}
+};
+</script>
+</body>
+</html>
