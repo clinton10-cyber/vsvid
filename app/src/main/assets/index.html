@@ -29,7 +29,9 @@ button.ok{background:var(--ok);color:#052e16}
 button:disabled{opacity:.35;cursor:default}
 .bar{height:6px;background:#252a36;border-radius:9px;overflow:hidden;margin-top:14px}
 .bar i{display:block;height:100%;width:0;background:linear-gradient(90deg,var(--acc),var(--acc2));transition:width .3s}
-#msg{color:var(--mut);font-size:13px;margin-top:10px;min-height:1.4em}
+#msg,#cmsg{color:var(--mut);font-size:13px;margin-top:10px;min-height:1.4em}
+.hint{margin:0 0 12px;color:var(--mut);font-size:13px}
+button.drop{flex:1 1 100%;background:#0a0c10;color:var(--fg);border:1px dashed #3a4152;font-weight:600}
 .preview{padding:0;overflow:hidden;background:#000}
 canvas{width:100%;height:auto;display:block;background:#1e1e1e}
 </style>
@@ -64,7 +66,12 @@ h1 { color: white; font-size: 34px; margin: 0 0 12px; }
 <section class="card"><h3>Record</h3>
   <div class="row"><button id="go">Generate video</button><button id="stop" class="ghost" disabled>Finish now</button><button id="save" class="ok" disabled>Save video</button></div>
   <div class="bar"><i id="pbar"></i></div>
-  <div id="msg">Keep this screen open while it records. It keeps going if you switch apps.</div>
+  <div id="msg">Keep this screen open while it records. Saving turns a WebM recording into an MP4.</div>
+</section>
+<section class="card"><h3>WebM to MP4</h3>
+  <p class="hint">Put a WebM file here. It is converted to MP4 and saved in Downloads/VSVid.</p>
+  <div class="row"><button id="pick" class="drop" type="button">Tap here to choose a WebM file</button><button id="convert" class="ok" disabled>Convert to MP4</button></div>
+  <div id="cmsg">No file chosen yet.</div>
 </section>
 <section class="card preview"><canvas id="cv" width="1280" height="720"></canvas></section>
 <iframe id="fr" sandbox="allow-same-origin" style="position:fixed;left:-9999px;width:860px;height:932px" title="preview"></iframe>
@@ -395,13 +402,13 @@ $('save').onclick=async()=>{
     const msg=t=>{$('msg').textContent=t};
     window.__saved=(ok,m)=>{msg(ok?'Saved to '+m:'Could not save the video. '+m);$('save').disabled=false};
     try{
-      $('save').disabled=true;msg('Saving…');
+      $('save').disabled=true;msg(ext==='webm'?'Converting WebM to MP4…':'Saving…');
       if(!VSVid.begin(name,blob.type||''))return;
       const STEP=786432;
       for(let o=0;o<blob.size;o+=STEP){
         const b64=await new Promise((res,rej)=>{const r=new FileReader();r.onload=()=>res(String(r.result).split(',')[1]);r.onerror=rej;r.readAsDataURL(blob.slice(o,o+STEP))});
         if(!VSVid.chunk(b64))return;
-        if(blob.size>STEP*8)msg('Saving… '+Math.round(Math.min(o+STEP,blob.size)/blob.size*100)+'%');
+        if(ext!=='webm'&&blob.size>STEP*8)msg('Saving… '+Math.round(Math.min(o+STEP,blob.size)/blob.size*100)+'%');
       }
       VSVid.finish();
     }catch(e){msg('Save failed: '+(e.message||e));$('save').disabled=false}
@@ -412,6 +419,16 @@ $('save').onclick=async()=>{
     if(dl)await dl.save({filename:name,data:blob});
     else{const a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download=name;a.click()}
   }catch(e){$('msg').textContent='Save did not complete: '+(e.message||e.code)}
+};
+window.__convert=m=>{const t=String(m||'');const c=$('cmsg');if(c)c.textContent=t;if($('msg')&&/Convert|MP4|Saved|Could not/i.test(t))$('msg').textContent=t;const b=$('convert');if(b&&!/^Converting|^Reading/.test(t))b.disabled=false};
+window.__picked=name=>{const c=$('cmsg');if(c)c.textContent=name+' selected. Tap Convert to MP4.';const b=$('convert');if(b)b.disabled=false};
+if($('pick'))$('pick').onclick=()=>{
+  if(window.VSVid){const c=$('cmsg');if(c)c.textContent='Choose a WebM file…';VSVid.pickWebm();}
+  else{const c=$('cmsg');if(c)c.textContent='Conversion runs in the VS Vid app.';}
+};
+if($('convert'))$('convert').onclick=()=>{
+  if(!window.VSVid)return;
+  $('convert').disabled=true;const c=$('cmsg');if(c)c.textContent='Converting WebM to MP4…';VSVid.convertPicked();
 };
 </script>
 </body>

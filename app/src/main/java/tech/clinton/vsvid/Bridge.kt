@@ -7,9 +7,12 @@ import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore
 import android.util.Base64
+import android.net.Uri
+import android.provider.OpenableColumns
 import android.webkit.JavascriptInterface
 import java.io.File
 import java.io.FileOutputStream
+import org.json.JSONObject
 
 /**
  * Native calls the web page makes: start/stop the background service, and save the finished video.
@@ -24,6 +27,10 @@ class Bridge(private val a: Activity) {
     private var out: FileOutputStream? = null
     private var name = "coding-video.webm"
     private var mime = "video/webm"
+    private var converting = false
+    private var converter: WebmConvert? = null
+    private var picked: File? = null
+    private var pickedName = "video.webm"
 
     @JavascriptInterface
     fun recording(on: Boolean) {
@@ -41,16 +48,105 @@ class Bridge(private val a: Activity) {
     @JavascriptInterface
     fun chunk(b64: String): Boolean = try { out?.write(Base64.decode(b64, Base64.DEFAULT)); out != null } catch (e: Exception) { report(false, "Could not write the video: " + describe(e)); false }
 
-    /** Copies the finished temp file to Downloads/VSVid; the result comes back through window.__saved. */
+    /** Copies the finished temp file to Downloads/VSVid. WebM is converted to MP4 first. */
     @JavascriptInterface
     fun finish() {
         try { out?.flush(); out?.close() } catch (_: Exception) {}
         out = null
+        val f = tmp
+        if (f == null || !f.exists()) { report(false, "Nothing to save"); return }
+        if (isWebm()) convertThenSave(f, File(name).nameWithoutExtension.ifBlank { "coding-video" })
+        else Thread { publish() }.start()
+    }
+
+    /** Opens the system picker so a WebM file can be chosen. */
+    @JavascriptInterface
+    fun pickWebm() {
+        if (converting) { phase("Already converting a video. Wait for it to finish."); return }
+        a.runOnUiThread {
+            try {
+                val i = Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("video/*")
+                i.putExtra(Intent.EXTRA_MIME_TYPES, arrayOf("video/webm", "video/*"))
+                a.startActivityForResult(i, REQ_PICK_WEBM)
+            } catch (e: Exception) { phase("Could not open the file picker: " + describe(e)) }
+        }
+    }
+
+    /** Converts the WebM chosen with [pickWebm] and saves the MP4. */
+    @JavascriptInterface
+    fun convertPicked() {
+        val f = picked
+        if (f == null || !f.exists()) { phase("Choose a WebM file first."); return }
+        convertThenSave(f, File(pickedName).nameWithoutExtension.ifBlank { "video" })
+    }
+
+    fun cancelConvert() {
+        converting = false
+        try { converter?.cancel() } catch (_: Exception) {}
+        converter = null
+    }
+
+    fun onWebmChosen(resultCode: Int, data: Intent?) {
+        val uri = data?.data
+        if (resultCode != Activity.RESULT_OK || uri == null) { phase("No file chosen."); return }
+        val shown = displayName(uri)
+        phase("Reading " + shown + "…")
         Thread {
-            val err = toDownloads()
-            if (err == null) report(true, "Downloads/VSVid: $name")
-            else askWhere(err)
+            try {
+                val dest = File(a.cacheDir, "vsvid-picked.webm")
+                a.contentResolver.openInputStream(uri)?.use { input -> dest.outputStream().use { input.copyTo(it) } }
+                    ?: throw IllegalStateException("Could not read that file")
+                if (dest.length() < 32) throw IllegalStateException("That file is empty")
+                picked = dest
+                pickedName = shown
+                val js = "window.__picked&&window.__picked(" + JSONObject.quote(shown) + ")"
+                a.runOnUiThread { (a as? MainActivity)?.web?.evaluateJavascript(js, null) }
+            } catch (e: Exception) { phase("Could not read that file: " + describe(e)) }
         }.start()
+    }
+
+    private fun isWebm() = mime.contains("webm") || name.endsWith(".webm", true)
+
+    private fun displayName(uri: Uri): String {
+        var n = "video.webm"
+        try {
+            a.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+                if (c.moveToFirst()) n = c.getString(0) ?: n
+            }
+        } catch (_: Exception) {}
+        return n.replace(Regex("[^A-Za-z0-9._ -]"), "_").ifBlank { "video.webm" }
+    }
+
+    private fun convertThenSave(input: File, base: String) {
+        if (converting) { phase("Already converting a video. Wait for it to finish."); return }
+        converting = true
+        val safe = base.replace(Regex("[^A-Za-z0-9._ -]"), "_").trim('.', ' ').take(80).ifBlank { "video" }
+        a.runOnUiThread {
+            phase("Converting WebM to MP4…")
+            val outMp4 = File(a.cacheDir, "vsvid-out.mp4")
+            val c = WebmConvert(a)
+            converter = c
+            c.start(input, outMp4, { p -> phase("Converting WebM to MP4… $p%") }) { err, silent ->
+                converter = null
+                converting = false
+                if (err != null) report(false, "Could not convert to MP4: $err")
+                else {
+                    tmp = outMp4
+                    name = "$safe.mp4"
+                    mime = "video/mp4"
+                    Thread {
+                        val note = if (silent) " (picture only, the sound could not be converted)" else ""
+                        publish(note)
+                    }.start()
+                }
+            }
+        }
+    }
+
+    private fun publish(note: String = "") {
+        val err = toDownloads()
+        if (err == null) report(true, "Downloads/VSVid: $name$note")
+        else askWhere(err)
     }
 
     /** Old one-shot call, kept so an old page still works. */
@@ -113,10 +209,18 @@ class Bridge(private val a: Activity) {
         }.start()
     }
 
+    private fun phase(msg: String) {
+        val js = "window.__convert&&window.__convert(" + JSONObject.quote(msg) + ")"
+        a.runOnUiThread { (a as? MainActivity)?.web?.evaluateJavascript(js, null) }
+    }
+
     private fun report(ok: Boolean, msg: String) {
         val js = "window.__saved&&window.__saved(" + ok + "," + org.json.JSONObject.quote(msg) + ")"
         a.runOnUiThread { (a as? MainActivity)?.web?.evaluateJavascript(js, null) }
     }
 
-    companion object { const val REQ_SAVE_AS = 31 }
+    companion object {
+        const val REQ_SAVE_AS = 31
+        const val REQ_PICK_WEBM = 32
+    }
 }

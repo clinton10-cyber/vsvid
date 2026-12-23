@@ -44,6 +44,7 @@ class MainActivity : Activity() {
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: android.content.Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
         if (requestCode == Bridge.REQ_SAVE_AS) bridge.onPicked(resultCode, data)
+        if (requestCode == Bridge.REQ_PICK_WEBM) bridge.onWebmChosen(resultCode, data)
     }
 
     // Keep the page running while the app is in the background, so a recording carries on.
@@ -64,6 +65,7 @@ class MainActivity : Activity() {
     }
 
     override fun onDestroy() {
+        bridge.cancelConvert()
         RecordService.set(this, false)
         web.destroy()
         super.onDestroy()
