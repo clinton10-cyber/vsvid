@@ -5,6 +5,8 @@ Code Video Maker for Android. Paste HTML with a `<style>` block, pick typing spe
 - **Text size** (Large by default, or Medium and Small) sets how big the code is in the video. Large hides the file explorer to give the code more room, and the recording bitrate is higher so small text stays sharp.
 - The video types the **whole HTML first**, then switches to the CSS tab and types the CSS.
 - The editor **scrolls** to follow the cursor once the screen is full (it stays still until then).
+- A **smart pointer** moves through the video like a real mouse: it wanders, double-clicks the numbers being tweaked, selects lines and words of earlier code (then clicks away), clicks the style.css tab, and shows an I-beam over the code.
+- When the typing ends and the finished page is taller than the preview, the **preview scrolls** down and back up before the video ends.
 - Long lines **wrap** onto the next row, indented under the line they belong to, so nothing is cut off.
 - Save writes the video to **Downloads/VSVid**. It needs no storage permission on Android 10 and newer. If Downloads cannot be written for any reason, the app shows the real reason and opens the system file picker so you can choose where to save.
 - Every build is signed with the same key (`app/vsvid.keystore`), so each new APK installs over the last.

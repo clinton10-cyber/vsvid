@@ -152,31 +152,128 @@ function script({rules,lines,doc,open},speed,tweak){
     typeHtml('<!DOCTYPE html>\n<html>\n');typeHtml(open);
   for(const l of lines)typeHtml(l.s);                 // the whole HTML first...
   typeHtml('</body>\n</html>');
-  snap('html',steps.at(-1).line,.8,false);               // a short pause, then switch to the CSS tab
+  snap('html',steps.at(-1).line,1.4,false);steps.at(-1).tab='css';   // pause while the pointer goes to the CSS tab and clicks it
   rules.forEach(typeRule);                               // ...then all the CSS
   snap('css',steps.at(-1).line,5,false);
   return steps;
 }
 
 /* ---------- live preview ---------- */
-let img=null,busy=false,anim=[],domKey='';
+let img=null,busy=false,anim=[],domKey='',lastSc=-1,PS=0,POST=false,maxScroll=0;
+function loadDoc(s){
+  const d=$('fr').contentDocument,p=new DOMParser().parseFromString(s.html.replace(/<[^>]*$/,''),'text/html');
+  const st=p.createElement('style');st.textContent=s.css;p.head.append(st);
+  d.replaceChild(d.importNode(p.documentElement,true),d.documentElement);return d;
+}
 function renderPreview(s,t){
   if(busy)return;
-  const d=$('fr').contentDocument, key=s.html+'\u0000'+s.css, moving=/animation/.test(s.css);
-  if(key===domKey&&!moving)return;
+  const d=$('fr').contentDocument, key=s.html+'\u0000'+s.css, moving=/animation/.test(s.css), sc=Math.round(PS);
+  if(key===domKey&&!moving&&sc===lastSc)return;
   if(key!==domKey){
-    domKey=key;
-    const p=new DOMParser().parseFromString(s.html.replace(/<[^>]*$/,''),'text/html');
-    const st=p.createElement('style');st.textContent=s.css;p.head.append(st);
-    d.replaceChild(d.importNode(p.documentElement,true),d.documentElement);
+    domKey=key;loadDoc(s);
     anim=moving?[...d.body.querySelectorAll('*'),d.body].map(el=>{const c=d.defaultView.getComputedStyle(el);return c.animationName==='none'?null:{el,delay:c.animationDelay.split(',').map(parseFloat)}}).filter(Boolean):[];
   }
+  lastSc=sc;d.documentElement.style.transform=sc?`translateY(${-sc}px)`:'';   // scrolling the page = sliding it up inside the preview window
   for(const a of anim){a.el.style.animationPlayState='paused';a.el.style.animationDelay=a.delay.map(x=>(x-t)+'s').join(',')}
   const xml=new XMLSerializer().serializeToString(d.documentElement);
   const svg=`<svg xmlns="http://www.w3.org/2000/svg" width="860" height="932"><foreignObject width="100%" height="100%">${xml}</foreignObject></svg>`;
   const next=new Image();busy=true;
   next.onload=()=>{img=next;busy=false};next.onerror=()=>busy=false;
   next.src='data:image/svg+xml;charset=utf-8,'+encodeURIComponent(svg);
+}
+/* how far can the finished page scroll, and the timeline of the scroll demo at the end */
+function measureScroll(last){
+  const d=loadDoc(last);d.documentElement.style.transform='';
+  maxScroll=Math.max(0,d.documentElement.scrollHeight-932);domKey='';lastSc=-1;
+  const D=Math.min(7,Math.max(1.8,maxScroll/220));
+  return maxScroll>24?{D,total:.8+D+1+D*.8+.6}:{D:0,total:0};
+}
+function scrollAt(u,D){ // wait, scroll down, hold, scroll back up
+  const e=x=>x*x*(3-2*x);
+  if(u<.8)return 0;u-=.8;
+  if(u<D)return maxScroll*e(u/D);u-=D;
+  if(u<1)return maxScroll;u-=1;
+  if(u<D*.8)return maxScroll*(1-e(u/(D*.8)));
+  return 0;
+}
+
+/* ---------- the pointer: wanders, selects text, clicks tabs ---------- */
+const M={x:1500,y:700,fx:1500,fy:700,tx:1500,ty:700,cx:1500,cy:700,t0:0,d:.01,init:0,next:0,job:null,hl:null,down:false,rip:[],tabT:0,tabClicked:0,selKey:'',clickAt:0,post:0,file:''};
+function mvTo(x,y,t,dur){y=Math.min(y,1030);M.fx=M.x;M.fy=M.y;M.tx=x;M.ty=y;M.t0=t;M.d=dur;const dx=x-M.x,dy=y-M.y,len=Math.hypot(dx,dy)||1,off=(Math.random()-.5)*.3*len;M.cx=(M.fx+x)/2-dy/len*off;M.cy=(M.fy+y)/2+dx/len*off}
+function mvStep(t){const u=Math.min(1,Math.max(0,(t-M.t0)/M.d)),e=u*u*u*(10-15*u+6*u*u),k=1-e;M.x=k*k*M.fx+2*k*e*M.cx+e*e*M.tx;M.y=k*k*M.fy+2*k*e*M.cy+e*e*M.ty}
+const ripple=(x,y,t)=>M.rip.push({x,y,t});
+const resetMouse=()=>Object.assign(M,{init:0,job:null,hl:null,down:false,rip:[],tabT:0,tabClicked:0,selKey:'',clickAt:0,post:0,file:'',x:1500,y:700,fx:1500,fy:700,tx:1500,ty:700,t0:0,d:.01});
+const inCode=(x,y)=>x>60&&x<1050&&y>85&&y<1050;
+function mouse(s,t,E){
+  const ease=u=>u*u*u*(10-15*u+6*u*u),pick=a=>a[Math.floor(Math.random()*a.length)];
+  if(!M.init){M.init=1;M.next=t+2}
+  if(M.file!==s.file){M.file=s.file;M.job=null;M.hl=null;M.down=false}
+  let drag=false;
+  if(s.tab){                                                         // go to the CSS tab and click it
+    if(!M.tabT){M.tabT=t;M.job=null;M.hl=null;mvTo(E.CX+E.TWd*1.5,59,t,.7)}
+    if(!M.tabClicked&&t-M.tabT>.9){M.tabClicked=1;ripple(M.x,M.y,t)}
+  }else{M.tabT=0;M.tabClicked=0}
+  if(s.tab){}
+  else if(POST){                                                     // typing is done: rest over the preview while it scrolls
+    if(!M.post){M.post=1;M.job=null;M.hl=null;M.down=false;mvTo(1480,560,t,1);M.next=t+2}
+    else if(t>M.next){mvTo(1250+Math.random()*450,300+Math.random()*500,t,1+Math.random()*.7);M.next=t+1.8+Math.random()*1.4}
+  }else if(s.sel&&E.selPos){                                         // double-click the number being tweaked
+    const key=s.file+s.line+'|'+s.sel;
+    if(M.selKey!==key){M.selKey=key;M.job=null;M.hl=null;mvTo(E.selPos.x,E.selPos.y,t,.32);M.clickAt=t+.34}
+    if(M.clickAt&&t>M.clickAt){M.clickAt=0;ripple(M.x,M.y,t)}
+  }else{
+    M.selKey='';
+    if(M.job){                                                       // highlighting a line or a word of earlier code
+      const j=M.job,dt=t-j.t0,L=E.Ls[j.line],ry=E.start[j.line]-E.sc;
+      if(!L||ry<-.5||ry>E.rows-.5){M.job=null;M.hl=null;M.down=false;M.next=t+1}
+      else{
+        const y=E.base+ry*E.LH,px0=E.cx+j.x0,px1=E.cx+j.x1;
+        if(!j.m0){j.m0=1;mvTo(px0,y,t,.65)}
+        if(dt>=.75&&!j.dn){j.dn=1;M.down=true;ripple(M.x,M.y,t);M.hl={file:j.file,line:j.line,x0:j.x0,x1:j.x1,p:j.word?1:0}}
+        if(j.dn&&!j.up){
+          if(!j.word){const p=ease(Math.min(1,Math.max(0,(dt-.8)/.7)));M.hl.p=p;M.x=px0+(px1-px0)*p;M.y=y;drag=true;if(dt>1.55){j.up=1;M.down=false;j.hold=t+1+Math.random()*.9}}
+          else if(dt>1){j.up=1;M.down=false;j.hold=t+1+Math.random()*.9}
+        }
+        if(j.up&&!j.back&&t>j.hold){j.back=1;mvTo(E.cx+Math.random()*520,E.curY!=null?E.curY+20+Math.random()*60:300,t,.55);j.bt=t+.6}
+        if(j.back&&t>j.bt){ripple(M.x,M.y,t);M.hl=null;M.job=null;M.next=t+2+Math.random()*2.5}
+      }
+    }else if(t>M.next){
+      const el=[];for(let i=0;i<E.all.length;i++){const ry=E.start[i]-E.sc;if(i===s.line||ry<0||ry>E.rows-1||!E.all[i].trim())continue;el.push(i)}
+      let done=false;
+      if(el.length&&Math.random()<.6){
+        const i=pick(el),toks=E.Ls[i].rows[0].filter(tk=>tk.t.trim());
+        if(toks.length){
+          g.font=MONO;const lead=tk=>g.measureText(tk.t.match(/^\s*/)[0]).width,w=tk=>g.measureText(tk.t.replace(/\s+$/,'')).width;
+          let a=toks[0],b=toks[toks.length-1],x0=a.x+lead(a),x1=b.x+w(b),word=false;
+          if(toks.length>2&&Math.random()<.5){const k=pick(toks);x0=k.x+lead(k);x1=k.x+w(k);word=true}
+          if(x1-x0>6){M.job={file:s.file,line:i,x0,x1,word,t0:t};done=true}
+        }
+      }
+      if(!done){                                                     // just wander (read along, look at the preview...)
+        const r=Math.random();let tx,ty;
+        if(r<.4){tx=E.cx+Math.random()*520;ty=110+Math.random()*820}
+        else if(r<.7&&E.curY!=null){tx=E.curX+10+Math.random()*140;ty=E.curY-20+Math.random()*90}
+        else{tx=1100+Math.random()*700;ty=170+Math.random()*700}
+        mvTo(tx,ty,t,.8+Math.random()*.8);M.next=t+1.6+Math.random()*1.8;
+      }
+    }
+  }
+  if(!drag)mvStep(t);
+}
+function drawPointer(t){
+  for(const r of M.rip){const u=(t-r.t)/.5;if(u<0||u>1)continue;g.strokeStyle='rgba(255,255,255,'+(.75*(1-u))+')';g.lineWidth=3;g.beginPath();g.arc(r.x,r.y,8+u*30,0,7);g.stroke()}
+  M.rip=M.rip.filter(r=>t-r.t<.55);
+  const x=M.x+Math.sin(t*5.1)*.4,y=M.y+Math.cos(t*4.3)*.4;
+  g.save();g.translate(x,y);g.lineJoin='round';g.lineCap='round';
+  if(inCode(M.x,M.y)){                                               // I-beam over the code
+    g.beginPath();g.moveTo(-6,-15);g.lineTo(6,-15);g.moveTo(0,-15);g.lineTo(0,15);g.moveTo(-6,15);g.lineTo(6,15);
+    g.strokeStyle='#000';g.lineWidth=6;g.stroke();g.strokeStyle='#fff';g.lineWidth=2.6;g.stroke();
+  }else{
+    const k=M.down?.9:1.25;g.scale(k,k);
+    g.beginPath();g.moveTo(0,0);g.lineTo(0,25);g.lineTo(6.5,19.5);g.lineTo(11,30);g.lineTo(15,28);g.lineTo(10.5,18);g.lineTo(18,18);g.closePath();
+    g.fillStyle='#fff';g.fill();g.strokeStyle='#000';g.lineWidth=2;g.stroke();
+  }
+  g.restore();
 }
 
 /* ---------- draw the editor ---------- */
@@ -234,18 +331,23 @@ function draw(s,t){
   let sc=SCR[s.file]||0;
   const tgt=Math.max(0,Math.min(Math.max(sc,curRow+1-(rows-1)),curRow));   // stay put until the cursor reaches the bottom, then follow it
   sc+=(tgt-sc)*(1-Math.exp(-dtt*16));if(Math.abs(tgt-sc)<.01)sc=tgt;SCR[s.file]=sc;
+  let selPos=null,curX=0,curY=null;
   g.save();g.beginPath();g.rect(CX,80,PWd,972);g.clip();
   for(let i=0;i<all.length;i++){
     const L=Ls[i],ry=start[i]-sc;
     if(ry>rows+1)break;if(ry+L.rows.length<-1)continue;
     text(String(i+1).padStart(3),gx,base+ry*LH,'#7d8590',MONO);
-    L.rows.forEach((row,ri)=>{const y=base+(ry+ri)*LH;row.forEach(tk=>{if(tk.sel){g.font=MONO;box(cx+tk.x,y-LH*.48,g.measureText(tk.t).width,LH*.96,'#264f78')}text(tk.t,cx+tk.x,y,tk.c,MONO)})});
+    if(M.hl&&M.hl.file===s.file&&M.hl.line===i&&M.hl.p>0)box(cx+M.hl.x0,base+ry*LH-LH*.48,(M.hl.x1-M.hl.x0)*M.hl.p,LH*.96,'#264f78');
+    L.rows.forEach((row,ri)=>{const y=base+(ry+ri)*LH;row.forEach(tk=>{if(tk.sel){g.font=MONO;const tw=g.measureText(tk.t).width;box(cx+tk.x,y-LH*.48,tw,LH*.96,'#264f78');selPos={x:cx+tk.x+tw/2,y}}text(tk.t,cx+tk.x,y,tk.c,MONO)})});
+    if(i===s.line){curX=cx+L.endX;curY=base+(ry+L.endRow)*LH}
     if(i===s.line&&(s.key||t%1<.6))box(cx+L.endX+1,base+(ry+L.endRow)*LH-LH*.44,3,LH*.88,'#fff');
   }
   g.restore();
   box(1060,38,860,82,'#252526');box(1060,38,200,42,'#1e1e1e');text('◉ Live Preview',1076,60);text('← → ⟳   http://127.0.0.1:5500/index.html',1076,100);
   box(1060,120,860,932,'#fff');if(img)g.drawImage(img,1060,120,860,932);
   box(0,1052,1920,28,'#007acc');text(`⑂ main    Ln ${s.line+1}    ${s.file.toUpperCase()}    ◉ Port: 5500`,16,1066,'#fff');
+  mouse(s,t,{Ls,start,sc,all,rows,LH,base,cx,CX,TWd,selPos,curX,curY});
+  drawPointer(t);
 }
 
 /* ---------- record ---------- */
@@ -254,8 +356,9 @@ $('stop').onclick=()=>stopNow=true;
 $('go').onclick=async()=>{
   if(!window.MediaRecorder||!cv.captureStream){$('msg').textContent='This browser cannot record video. Try Chrome.';return}
   const speed=+$('speed').value,parsed=parse($('src').value),steps=script(parsed,speed,+$('tweak').value);
-  const total=steps.reduce((a,s)=>a+s.d,0);
+  const typed=steps.reduce((a,s)=>a+s.d,0);
   setSize(+$('tsz').value||1.6);
+  resetMouse();POST=false;PS=0;const sd=measureScroll(steps.at(-1)),total=typed;
   cv.width=+$('res').value;cv.height=cv.width*9/16;
   $('go').disabled=true;$('save').disabled=true;$('stop').disabled=false;stopNow=false;img=null;domKey='';busy=false;SCR={html:0,css:0};LAST=0;window.VSVid&&VSVid.recording(true);$('pbar').style.width='0%';
   const ac=new AudioContext(),out=ac.createMediaStreamDestination();await ac.resume();
@@ -271,17 +374,18 @@ $('go').onclick=async()=>{
   ext=mime.includes('mp4')?'mp4':'webm';
   const rec=new MediaRecorder(stream,{mimeType:mime,videoBitsPerSecond:cv.width>=1920?14e6:9e6}),chunks=[];
   rec.ondataavailable=e=>chunks.push(e.data);
-  rec.onstop=()=>{blob=new Blob(chunks,{type:mime});$('go').disabled=false;$('stop').disabled=true;$('save').disabled=false;$('pbar').style.width='100%';window.VSVid&&VSVid.recording(false);$('msg').textContent='Done. Tap Save video.';ac.close()};
+  rec.onstop=()=>{POST=false;PS=0;blob=new Blob(chunks,{type:mime});$('go').disabled=false;$('stop').disabled=true;$('save').disabled=false;$('pbar').style.width='100%';window.VSVid&&VSVid.recording(false);$('msg').textContent='Done. Tap Save video.';ac.close()};
   draw(steps[0],0);rec.start(1000);
   const t0=performance.now();let i=0,end=steps[0].d,lastClick=0,logoStart=0;
   (function frame(){
     const t=(performance.now()-t0)/1000;
     if(stopNow){rec.stop();return}
-    if(t<total){
-      let typed=false;while(t>end&&i<steps.length-1){end+=steps[++i].d;typed=typed||steps[i].key}
-      if(typed&&t-lastClick>.07){const b=ac.createBufferSource();b.buffer=noise;b.connect(out);b.start();lastClick=t}
+    if(t<total+sd.total){
+      let typedNow=false;while(t>end&&i<steps.length-1){end+=steps[++i].d;typedNow=typedNow||steps[i].key}
+      POST=t>=total;PS=POST?scrollAt(t-total,sd.D):0;
+      if(typedNow&&t-lastClick>.07){const b=ac.createBufferSource();b.buffer=noise;b.connect(out);b.start();lastClick=t}
       renderPreview(steps[i],t);draw(steps[i],t);
-      $('msg').textContent=`Recording ${Math.floor(t)}s of ${Math.ceil(total)}s`;$('pbar').style.width=Math.min(100,t/total*100)+'%';
+      $('msg').textContent=`Recording ${Math.floor(t)}s of ${Math.ceil(total+sd.total)}s`;$('pbar').style.width=Math.min(100,t/(total+sd.total)*100)+'%';
     }else if(logo){
       if(!logoStart){logoStart=t;logo.play?.()}
       const w=logo.videoWidth||logo.naturalWidth,h=logo.videoHeight||logo.naturalHeight,k=Math.min(1920/w,1080/h);
