@@ -70,7 +70,7 @@ h1 { color: white; font-size: 34px; margin: 0 0 12px; }
   </div>
 </section>
 <section class="card"><h3>Fonts, icons and images</h3>
-  <p class="hint">Links to Google Fonts, icon fonts (Font Awesome and the like), CDN stylesheets and images in your code are downloaded and shown in the preview. You can also pick your own font, icon and image files: they are used wherever your code mentions the same file name, and a font file also works by its name (Inter.woff2 gives font-family: Inter). Icon libraries that need JavaScript to draw their icons will not show, because the preview does not run scripts.</p>
+  <p class="hint">The page links style.css and script.js, and the preview runs the JavaScript. When the data connection is on, CDN stylesheets and scripts are loaded into the page. Google Fonts, icon fonts and images are downloaded too. You can also pick your own font, icon and image files: they are used wherever your code mentions the same file name, and a font file also works by its name (Inter.woff2 gives font-family: Inter).</p>
   <div class="grid">
     <label>Your files <input id="assets" type="file" multiple accept="image/*,font/*,.woff,.woff2,.ttf,.otf,.svg,.ico"></label>
     <label>Web address for relative paths (optional) <input id="base" type="text" inputmode="url" autocomplete="off" placeholder="https://mysite.com/"></label>
@@ -102,7 +102,7 @@ h1 { color: white; font-size: 34px; margin: 0 0 12px; }
   <div id="cmsg">No file chosen yet.</div>
 </section>
 <section class="card preview"><canvas id="cv" width="1280" height="720"></canvas></section>
-<iframe id="fr" sandbox="allow-same-origin" style="position:fixed;left:-9999px;width:860px;height:932px" title="preview"></iframe>
+<iframe id="fr" sandbox="allow-scripts allow-same-origin" style="position:fixed;left:-9999px;width:860px;height:932px" title="preview"></iframe>
 <script>
 const $=id=>document.getElementById(id), cv=$('cv'), g=cv.getContext('2d');
 const rnd=(a,b)=>a+Math.random()*(b-a);
@@ -134,6 +134,7 @@ function format(rule,pad=''){
 function parse(text){
   const doc=new DOMParser().parseFromString(text,'text/html');
   const css=[...doc.querySelectorAll('style')].map(s=>s.textContent).join('\n').replace(/\/\*[\s\S]*?\*\//g,'');
+  const js=[...doc.querySelectorAll('script')].map(s=>s.textContent||'').filter(t=>t.trim()).join('\n\n');
   doc.querySelectorAll('style,script,link,meta,title').forEach(e=>e.remove());
   const rules=splitTop(css).map((r,i)=>({i,text:format(r),sel:r.split('{')[0].trim(),done:false}));
   const lines=[];
@@ -145,23 +146,23 @@ function parse(text){
     else{lines.push({s:pad+open,el:n});walk(n,pad+'  ');lines.push({s:pad+'</'+n.localName+'>'})}
   }})(doc.body,'  ');
   const attrs=[...doc.body.attributes].map(a=>` ${a.name}="${a.value.replace(/"/g,'&quot;')}"`).join('');
-  return {rules,lines,doc,open:'<body'+attrs+'>'};
+  return {rules,lines,doc,open:'<body'+attrs+'>',js};
 }
 
 /* ---------- build the typing script ---------- */
-function script({rules,lines,doc,open},speed,tweak,mist=0){
+function script({rules,lines,open,js},speed,tweak,mist=0){
   /* Steps no longer hold a copy of the whole page each: a step keeps a few indexes and builds its html/css on demand,
      so a long page costs kilobytes instead of gigabytes. */
-  const steps=[],html=[],hfix=[],cfin=[],css=new Map();let lastPut=null,ov=null,pend=null;
+  const steps=[],html=[],hfix=[],cfin=[],css=new Map();let lastPut=null,ov=null,pend=null,jsBuilt='',jsRun='';
   const cache={s:null,h:'',c:''};
   function mk(file,line,d,key){
-    const hn=html.length-1,ht=html[hn],hc=hfix.length,cc=cfin.length,lp=lastPut,o=ov,s={d,file,line,key};
+    const hn=html.length-1,ht=html[hn],hc=hfix.length,cc=cfin.length,lp=lastPut,o=ov,jn=jsBuilt,jr=jsRun,s={d,file,line,key};
     const build=()=>{if(cache.s===s)return;
       const els=html.slice(0,hn);for(let k=0;k<hc;k++)els[hfix[k][0]]=hfix[k][1];
       if(o&&o.file==='html')els[o.i]=o.t;els.push(ht);
       const m=new Map();for(let k=0;k<cc;k++)m.set(cfin[k][0],cfin[k][1]);if(lp)m.set(lp.i,lp.t);if(o&&o.file==='css')m.set(o.i,o.t);
       cache.s=s;cache.h=els.join('\n');cache.c=[...m.keys()].sort((x,y)=>x-y).map(k=>m.get(k)).join('\n')};
-    Object.defineProperties(s,{html:{get(){build();return cache.h},enumerable:true},css:{get(){build();return cache.c},enumerable:true}});
+    Object.defineProperties(s,{html:{get(){build();return cache.h},enumerable:true},css:{get(){build();return cache.c},enumerable:true},js:{get(){return jn},enumerable:true},jsLive:{get(){return jr},enumerable:true}});
     return s;
   }
   const snap=(file,line,d,key)=>{const s=mk(file,line,d,key);steps.push(s);return s};
@@ -248,14 +249,26 @@ function script({rules,lines,doc,open},speed,tweak,mist=0){
     if(pend&&pend.file==='css'&&pend.i===r.i&&pend.wrong===undefined){pend.wrong=base;pend.fixed=r.text}
     for(const a of rules)if(a.sel.startsWith('@keyframes')&&r.text.includes(a.sel.split(/\s+/)[1]))typeRule(a);
   }
-  typeHtml('<!DOCTYPE html>\n<html>\n');typeHtml(open);
+  typeHtml('<!DOCTYPE html>\n<html>\n<head>\n');
+  typeHtml('  <meta charset="utf-8">\n');
+  typeHtml('  <link rel="stylesheet" href="style.css">\n');
+  typeHtml('  <script src="script.js"><\/script>\n');
+  typeHtml('</head>\n');
+  typeHtml(open);
   for(const l of lines){typeHtml(l.s,true);if(pend&&pend.file==='html'&&++pend.since>pend.gap)fixNow()}   // the whole HTML first...
   if(pend&&pend.file==='html')fixNow();
   typeHtml('</body>\n</html>');
   snap('html',steps.at(-1).line,1.4,false);steps.at(-1).tab='css';   // pause while the pointer goes to the CSS tab and clicks it
+  if(CSS_NOTE){type('css',CSS_NOTE,v=>{lastPut={i:-1,t:v};css.set(-1,v);return v.split('\n').length-1});cfin.push([-1,CSS_NOTE]);lastPut=null}
   rules.forEach(r=>{typeRule(r);if(pend&&pend.file==='css'&&pend.wrong!==undefined&&++pend.since>pend.gap)fixNow()});   // ...then all the CSS
   if(pend&&pend.file==='css'&&pend.wrong!==undefined)fixNow();
-  snap('css',steps.at(-1).line,5,false);
+  if(!rules.length&&!CSS_NOTE){type('css','/* style.css */\n',v=>{lastPut={i:0,t:v};css.set(0,v);return v.split('\n').length-1});cfin.push([0,'/* style.css */\n']);lastPut=null}
+  snap('css',steps.at(-1).line,1.2,false);steps.at(-1).tab='js';
+  const shown=(JS_EDIT||js||'').trim()||'// script.js';
+  if(shown.length>300){jsBuilt=shown;snap('js',shown.split('\n').length-1,.8,true)}
+  else for(let i=1;i<=shown.length;i++){while(i<shown.length&&/\s/.test(shown[i-1])&&/\s/.test(shown[i]))i++;jsBuilt=shown.slice(0,i);snap('js',jsBuilt.split('\n').length-1,rnd(.5,1.6)/speed,true)}
+  jsRun=RUN_JS||js||'';
+  snap('js',steps.at(-1).line,5,false);
   return steps;
 }
 
@@ -277,7 +290,7 @@ async function net(url,o={}){
     return{status:r.status,mime:(r.headers.get('content-type')||'').split(';')[0].trim(),bytes:new Uint8Array(await r.arrayBuffer())}}
   finally{clearTimeout(to)}
 }
-const ASSETS=new Map(),PICKED=new Map(),MISS=[];let EXTRA_CSS='',PICKED_CSS='',BASE='',ABYTES=0;
+const ASSETS=new Map(),PICKED=new Map(),MISS=[];let EXTRA_CSS='',PICKED_CSS='',BASE='',ABYTES=0,CDN_JS=[],CSS_NOTE='',RUN_JS='',JS_EDIT='';
 const A_MAX=9e6;
 const EXT_MIME={woff2:'font/woff2',woff:'font/woff',ttf:'font/ttf',otf:'font/otf',svg:'image/svg+xml',png:'image/png',jpg:'image/jpeg',jpeg:'image/jpeg',gif:'image/gif',webp:'image/webp',avif:'image/avif',ico:'image/x-icon'};
 const URL_RE=/url\(\s*(['"]?)([^'")]+?)\1\s*\)/g;
@@ -321,15 +334,27 @@ async function inlineCss(css,base,depth=0){
 /* download everything the code mentions; returns the list of things that could not be loaded */
 async function loadAssets(raw,o={}){
   const say=o.say||(()=>{});
+  const canNet=navigator.onLine||(typeof VSVid!=='undefined'&&VSVid.http);
   for(const [k,v] of [...ASSETS])if(v==null)ASSETS.delete(k);
-  MISS.length=0;EXTRA_CSS='';BASE=(o.base||'').trim();
+  MISS.length=0;EXTRA_CSS='';CDN_JS=[];CSS_NOTE='';BASE=(o.base||'').trim();
+  if(!canNet)say('No data connection. CDN files were not loaded.');
   const doc=new DOMParser().parseFromString(raw,'text/html');
-  for(const l of doc.querySelectorAll('link[rel~="stylesheet" i][href]')){const u=abs(l.getAttribute('href'));if(!u)continue;
-    say('Loading '+hostOf(u)+'…');const t=await getText(u);if(t==null){MISS.push(u);continue}EXTRA_CSS+='\n'+await inlineCss(t,u)}
+  const sheets=[];
+  if(canNet){
+    for(const l of doc.querySelectorAll('link[rel~="stylesheet" i][href]')){const u=abs(l.getAttribute('href'));if(!u)continue;
+      say('Loading '+hostOf(u)+'…');const t=await getText(u);if(t==null){MISS.push(u);continue}sheets.push(u);EXTRA_CSS+='\n'+await inlineCss(t,u)}
+    const userCss=[...doc.querySelectorAll('style')].map(s=>s.textContent).join('\n');
+    for(const m of userCss.matchAll(IMP_RE)){const u=abs(m[2]||m[4]);if(!u)continue;say('Loading '+hostOf(u)+'…');
+      const t=await getText(u);if(t!=null){sheets.push(u);EXTRA_CSS+='\n'+await inlineCss(t,u)}else MISS.push(u)}
+    for(const s of doc.querySelectorAll('script[src]')){const u=abs(s.getAttribute('src'));if(!u)continue;
+      say('Loading '+hostOf(u)+'…');const t=await getText(u);if(t==null)MISS.push(u);else CDN_JS.push({u,t})}
+  }else{
+    for(const l of doc.querySelectorAll('link[rel~="stylesheet" i][href],script[src]')){const u=abs(l.getAttribute('href')||l.getAttribute('src'));if(u)MISS.push(u+' (no data connection)')}
+  }
+  if(sheets.length)CSS_NOTE='/* Loaded from the CDN while the data connection was on:\n'+sheets.map(u=>'   '+u).join('\n')+' */\n';
+  else if(!canNet&&doc.querySelector('link[rel~="stylesheet" i][href]'))CSS_NOTE='/* No data connection, so the CDN stylesheet was not loaded. */\n';
   const userCss=[...doc.querySelectorAll('style')].map(s=>s.textContent).join('\n');
-  for(const m of userCss.matchAll(IMP_RE)){const u=abs(m[2]||m[4]);if(!u)continue;say('Loading '+hostOf(u)+'…');
-    const t=await getText(u);if(t!=null)EXTRA_CSS+='\n'+await inlineCss(t,u);else MISS.push(u)}
-  const urls=new Set(),add=v=>{const a=abs(v);if(a)urls.add(a)};
+  const urls=new Set(),add=v=>{if(!canNet)return;const a=abs(v);if(a)urls.add(a)};
   for(const m of userCss.matchAll(URL_RE))add(m[2]);
   for(const el of doc.querySelectorAll('img[src],input[src],image,picture source,video[poster],[srcset],[style*="url("],[data-src]')){
     for(const a of ['src','poster','data-src'])if(el.hasAttribute(a)&&!/^(video|audio)$/.test(el.parentElement&&el.parentElement.localName))add(el.getAttribute(a));
@@ -338,6 +363,10 @@ async function loadAssets(raw,o={}){
   const list=[...urls];let n=0;
   await pool(list,async u=>{say(`Loading images and fonts ${++n} of ${list.length}…`);await fetchAsset(u)});
   EXTRA_CSS+='\n'+PICKED_CSS;
+  const inline=[...doc.querySelectorAll('script')].map(s=>s.textContent||'').filter(t=>t.trim()).join('\n\n');
+  const remote=CDN_JS.map(s=>'/* '+s.u+' */\n'+s.t).join('\n\n');
+  RUN_JS=[inline,remote].filter(t=>t.trim()).join('\n\n');
+  JS_EDIT=RUN_JS.length>7000?RUN_JS.slice(0,800).replace(/\s+$/,'')+'\n\n/* The rest is loaded into script.js and runs in the preview ('+Math.max(1,Math.round(RUN_JS.length/1024))+' KB). */':RUN_JS;
   return MISS.slice();
 }
 /* files picked by hand: used whenever the code mentions the same file name, and fonts also work by their name */
@@ -374,15 +403,18 @@ function rewriteDoc(p){
 let img=null,busy=false,anim=[],domKey='',lastSc=-1,PS=0,POST=false,maxScroll=0;
 function loadDoc(s){
   const d=$('fr').contentDocument,p=new DOMParser().parseFromString(s.html.replace(/<[^>]*$/,''),'text/html');
+  p.querySelectorAll('script,link[href="style.css"]').forEach(n=>n.remove());
   const st=p.createElement('style');st.textContent=rewriteCss(EXTRA_CSS+'\n'+s.css)+(EX.on?'\n*{transition:none!important}':'');p.head.append(st);
   rewriteDoc(p);
   d.replaceChild(d.importNode(p.documentElement,true),d.documentElement);
+  const code=(s.jsLive||'').trim();
+  if(code){const sc=d.createElement('script');sc.textContent=code;(d.body||d.documentElement).appendChild(sc)}
   if(EX.on)applyEx(d);
   return d;
 }
 function renderPreview(s,t){
   if(busy)return;
-  const d=$('fr').contentDocument, key=s.html+'\u0000'+s.css+'\u0000'+EX.key, moving=/animation/.test(s.css), sc=Math.round(PS);
+  const d=$('fr').contentDocument, live=s.jsLive?'1':'0', key=s.html+'\u0000'+s.css+'\u0000'+live+'\u0000'+EX.key, moving=/animation/.test(s.css)||live==='1', sc=Math.round(PS);
   if(key===domKey&&!moving&&sc===lastSc)return;
   if(key!==domKey){
     domKey=key;loadDoc(s);
@@ -571,7 +603,9 @@ async function exploreLoop(c){
   return{plan,total:plan.length?T+1.2:0,warn};
 }
 function previewSvgText(d){
-  const xml=new XMLSerializer().serializeToString(d.documentElement);
+  const clone=d.documentElement.cloneNode(true);
+  clone.querySelectorAll('script').forEach(n=>n.remove());
+  const xml=new XMLSerializer().serializeToString(clone);
   return `<svg xmlns="http://www.w3.org/2000/svg" width="860" height="932"><foreignObject width="100%" height="100%">${xml}</foreignObject></svg>`;
 }
 async function shotB64(d,py){
@@ -618,8 +652,9 @@ function mouse(s,t,E){
   if(!M.init){M.init=1;M.next=t+2}
   if(M.file!==s.file){M.file=s.file;M.job=null;M.hl=null;M.down=false}
   let drag=false;
-  if(s.tab){                                                         // go to the CSS tab and click it
-    if(!M.tabT){M.tabT=t;M.job=null;M.hl=null;mvTo(E.CX+E.TWd*1.5,59,t,.7)}
+  if(s.tab){                                                         // go to the CSS or JavaScript tab and click it
+    const idx=s.tab==='js'?2:1;
+    if(!M.tabT){M.tabT=t;M.job=null;M.hl=null;mvTo(E.CX+E.TWd*(idx+.5),59,t,.7)}
     if(!M.tabClicked&&t-M.tabT>.9){M.tabClicked=1;ripple(M.x,M.y,t)}
   }else{M.tabT=0;M.tabClicked=0}
   if(s.tab){}
@@ -682,10 +717,12 @@ function box(x,y,w,h,c){g.fillStyle=c;g.fillRect(x,y,w,h)}
 function text(s,x,y,c='#ddd',f=UI){g.fillStyle=c;g.font=f;g.fillText(s,x,y);return x+g.measureText(s).width}
 function toks(line,file){const out=[];
   const re=file==='html'?/(<\/?!?[\w-]*|\/?>)|("[^"]*"?)|([\w-]+(?==))|([^<>"=\s]+|\s+|.)/g
+    :file==='js'?/(\/\/.*$)|("[^"]*"?|'[^']*'?|`[^`]*`?)|\b(const|let|var|function|return|if|else|for|while|new|class|import|from|export|async|await|document|window)\b|(-?\d*\.?\d+)|([A-Za-z_$][\w$]*(?=\())|([^\s]+|\s+)/g
     :/(^\s*[\w-]+(?=:\s))|(#[0-9a-fA-F]{3,8}\b|"[^"]*")|(-?\d*\.?\d+(?:px|%|em|rem|deg|s|vh|vw)?)|([\w-]+(?=\())|([\w-]+|\s+|.)/g;
   const sel=file==='css'&&/(\{|,)\s*$/.test(line);
   for(const m of line.matchAll(re)){
     const c=sel?'#d7ba7d':file==='html'?(m[1]?'#569cd6':m[2]?'#ce9178':m[3]?'#9cdcfe':'#d4d4d4')
+      :file==='js'?(m[1]?'#6a9955':m[2]?'#ce9178':m[3]?'#c586c0':m[4]?'#b5cea8':m[5]?'#dcdcaa':'#d4d4d4')
       :(m[1]?'#9cdcfe':m[2]?'#ce9178':m[3]?'#b5cea8':m[4]?'#dcdcaa':'#d4d4d4');
     out.push([m[0],c])}
   return out;
@@ -712,7 +749,7 @@ function layoutLine(line,file,sel,maxW){
 function caretAt(L,idx){let n=0;g.font=MONO;
   for(let r=0;r<L.rows.length;r++)for(const tk of L.rows[r]){if(idx<=n+tk.t.length)return{x:tk.x+g.measureText(tk.t.slice(0,idx-n)).width,row:r};n+=tk.t.length}
   return{x:L.endX,row:L.endRow}}
-let SCR={html:0,css:0},LAST=0;
+let SCR={html:0,css:0,js:0},LAST=0;
 /* ---------- video type: code only, exploring only, or both ---------- */
 function finishedStep(steps){
   const s=steps[steps.length-1];s.d=0;s.key=false;s.tab=undefined;s.sel=undefined;s.caret=undefined;return s;
@@ -735,14 +772,15 @@ function draw(s,t){
   box(0,0,1920,1080,'#1e1e1e');box(0,0,1920,38,'#323233');
   text('File   Edit   Selection   View   Go   Run   Terminal   Help',20,19);text('project - Visual Studio Code',850,19);
   box(0,38,56,1014,'#333');['❐','⌕','⑂','▷','⊞'].forEach((c,i)=>text(c,14,75+i*66,'#aaa','30px sans-serif'));
-  const big=TS>1.05,CX=big?56:286,PWd=1060-CX,TWd=Math.round(158*(big?1.45:1)),FSZ=Math.round(17*TS),LH=Math.round(25*TS),rows=Math.floor(960/LH);
+  const big=TS>1.05,CX=big?56:286,PWd=1060-CX,TWd=Math.min(Math.round(158*(big?1.45:1)),Math.floor((PWd-4)/3)),FSZ=Math.round(17*TS),LH=Math.round(25*TS),rows=Math.floor(960/LH);
+  const FILES=[['html','index.html'],['css','style.css'],['js','script.js']];
   if(!big){box(56,38,230,1014,'#252526');text('EXPLORER',72,64);text('⌄ PROJECT',72,112);
-    ['index.html','style.css'].forEach((n,i)=>{if((s.file==='html')===!i)box(60,132+i*32,222,30,'#37373d');text(n,86,147+i*32)})}
+    FILES.forEach(([id,n],i)=>{if(s.file===id)box(60,132+i*32,222,30,'#37373d');text(n,86,147+i*32)})}
   box(CX,38,PWd,42,'#252526');
-  ['index.html','style.css'].forEach((n,i)=>{const on=(s.file==='html')===!i,tx=CX+i*TWd;
+  FILES.forEach(([id,n],i)=>{const on=s.file===id,tx=CX+i*TWd;
     if(on){box(tx,38,TWd-2,42,'#1e1e1e');box(tx,38,TWd-2,2,'#007acc')}
     text(n,tx+14,60,on?'#fff':'#aaa')});
-  const all=(s.file==='html'?s.html:s.css).split('\n'),gx=CX+12,cx=gx+Math.round(FSZ*2.3),maxW=1050-cx,base=80+Math.round(LH*.62);
+  const all=(s.file==='html'?s.html:s.file==='js'?(s.js||''):s.css).split('\n'),gx=CX+12,cx=gx+Math.round(FSZ*2.3),maxW=1050-cx,base=80+Math.round(LH*.62);
   const Ls=all.map((l,i)=>layoutLine(l,s.file,i===s.line?s.sel:'',maxW));
   let acc=0;const start=Ls.map(L=>{const a=acc;acc+=L.rows.length;return a});
   const cl=Math.max(0,Math.min(s.line,all.length-1)),curRow=(start[cl]||0)+(Ls[cl]?Ls[cl].endRow:0);
@@ -831,7 +869,7 @@ $('go').onclick=async()=>{
   sd.total=planTiming(mode,steps,sd.total,!!EX.plan).post;
   exStart();
   cv.width=+$('res').value;cv.height=cv.width*9/16;
-  $('go').disabled=true;$('save').disabled=true;$('stop').disabled=false;stopNow=false;img=null;domKey='';busy=false;SCR={html:0,css:0};LAST=0;window.VSVid&&VSVid.recording(true);$('pbar').style.width='0%';
+  $('go').disabled=true;$('save').disabled=true;$('stop').disabled=false;stopNow=false;img=null;domKey='';busy=false;SCR={html:0,css:0,js:0};LAST=0;window.VSVid&&VSVid.recording(true);$('pbar').style.width='0%';
   const out=ac.createMediaStreamDestination();await ac.resume();
   const silent=ac.createConstantSource();silent.offset.value=0;silent.connect(out);silent.start();
   const noise=ac.createBuffer(1,ac.sampleRate*.03,ac.sampleRate),n=noise.getChannelData(0);
