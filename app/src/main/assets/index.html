@@ -61,6 +61,7 @@ h1 { color: white; font-size: 34px; margin: 0 0 12px; }
 <section class="card"><h3>Settings</h3>
   <div class="grid">
     <label>Video type <select id="mode"><option value="both" selected>Both: code, then explore</option><option value="code">Code only</option><option value="explore">Exploring only</option></select></label>
+    <label>Typing order <select id="order"><option value="dev" selected>Like a developer: base styles, then each tag and its style, with suggestions</option><option value="file">File by file</option></select></label>
     <label>Typing speed <select id="speed"><option value="25">Slow</option><option value="50" selected>Normal</option><option value="100">Fast</option><option value="220">Very fast</option></select></label>
     <label>Value tweaking <select id="tweak"><option value="0">Off</option><option value="0.2">A little</option><option value="0.45" selected>Often</option><option value="1">Every number</option></select></label>
     <label>Human mistakes <select id="mist"><option value="0">Off</option><option value="0.6" selected>A few</option><option value="1">Often</option></select></label>
@@ -161,7 +162,39 @@ function parse(text){
 }
 
 /* ---------- build the typing script ---------- */
-function script({rules,lines,open,head=[],js=''},speed,tweak,mist=0){
+/* ---------- developer order: base styles first, then each tag gets its styles ---------- */
+const isBase=sel=>/^@(import|font-face|property|charset)/.test(sel)||(!sel.startsWith('@')&&sel.split(',').every(x=>/^\s*(\*|:root|html|body)(\s*::?[\w-]+(\([^)]*\))?)*\s*$/.test(x)));
+/* does this rule style the element (or something drawn inside its one line, like an svg's paths)? */
+function styles(sel,el){
+  if(sel.startsWith('@'))return false;
+  return sel.split(',').some(part=>{
+    const q=part.replace(/::?(hover|focus(-visible|-within)?|active|visited|checked|disabled|before|after|placeholder|selection|-webkit-[\w-]+|-moz-[\w-]+)\b(\([^)]*\))?/g,'').trim();
+    if(!q||/[>+~]$/.test(q))return false;
+    try{return el.matches(q)||(el.localName==='svg'&&!!el.querySelector(q))}catch{return false}});
+}
+/* ---------- suggestions, like the editor's IntelliSense ---------- */
+const VOCAB={
+  html:'DOCTYPE html head body meta title link script style header nav main section article aside footer div span button input label form select option textarea image canvas figure figcaption summary details strong small class href type name content charset viewport placeholder value autocomplete target alt src rel aria-label width height viewBox xmlns fill stroke'.split(' '),
+  css:'align-items animation appearance backdrop-filter background background-color background-image border border-bottom border-color border-radius border-top bottom box-shadow box-sizing color column-gap content cursor display filter flex flex-direction flex-shrink flex-wrap font-family font-size font-style font-weight gap grid grid-template-columns height inset justify-content left letter-spacing line-height margin margin-bottom margin-left margin-right margin-top max-width min-height min-width mix-blend-mode object-fit opacity outline overflow overflow-x overflow-y padding padding-bottom padding-left padding-right padding-top pointer-events position right scroll-behavior text-align text-decoration text-transform top touch-action transform transition white-space width z-index absolute relative fixed sticky inline-block inline-flex center space-between uppercase pointer hidden none solid transparent linear-gradient radial-gradient border-box column nowrap'.split(' '),
+  js:'const function return import export default async await document window console addEventListener querySelector getElementById createElement appendChild classList textContent innerHTML style setTimeout setInterval requestAnimationFrame forEach filter reduce length push splice Math random floor round THREE'.split(' ')
+};
+const KIND={html:'◇',css:'▣',js:'ƒ'};
+function suggest(file,word,extra){
+  const p=word.toLowerCase(),all=[...new Set([...VOCAB[file],...(extra||[])])];
+  return[word,...all.filter(w=>w!==word&&w.toLowerCase().startsWith(p.slice(0,2))).sort((a,b)=>(b.toLowerCase().startsWith(p)-a.toLowerCase().startsWith(p))||a.length-b.length)].slice(0,6);
+}
+/* where in `text` would the editor offer a completion */
+function hintSpots(file,text,extra){
+  const out=new Map();
+  for(const m of text.matchAll(/[A-Za-z_][\w-]{3,}/g)){
+    const w=m[0],a=m.index,before=text.slice(0,a),after=text[a+w.length]||'';
+    const ok=file==='html'?VOCAB.html.includes(w)&&(/<\/?$/.test(before)||(after==='='&&/\s$/.test(before))):
+      file==='css'?VOCAB.css.includes(w)&&(after===':'||/:\s*$/.test(before)):VOCAB.js.includes(w)||extra.has(w);
+    if(ok)out.set(a,w);
+  }
+  return out;
+}
+function script({rules,lines,open,head=[],js=''},speed,tweak,mist=0,dev=false){
   /* Steps no longer hold a copy of the whole page each: a step keeps a few indexes and builds its html/css on demand,
      so a long page costs kilobytes instead of gigabytes. */
   const steps=[],html=[],hfix=[],cfin=[],css=new Map();let lastPut=null,ov=null,pend=null;
@@ -188,13 +221,17 @@ function script({rules,lines,open,head=[],js=''},speed,tweak,mist=0){
     const text=str.slice(0,m.index)+bad+str.slice(m.index+w.length);
     return text.split(bad).length===2?{text,bad,right:w}:null;
   }
+  const jsWords=new Set(js.match(/[A-Za-z_]\w{4,}/g)||[]);
   function type(file,text,set,paste){
     if(paste&&text.length>300){snap(file,set(text),rnd(.6,1.1),true);return}   // long lines (SVG...) are pasted, not typed
     const P=mist*.007;let cool=0;
+    const spots=dev?hintSpots(file,text,jsWords):new Map();let hint=null;
     for(let i=1;i<=text.length;i++){
       while(i<text.length&&/\s/.test(text[i-1])&&/\s/.test(text[i]))i++;
       const ch=text[i-1];
-      if(P&&cool<=0&&i>2&&i<text.length-1&&NB[ch]&&/[a-z]/.test(text[i-2])&&Math.random()<P){   // slips on a key, keeps going, notices, backspaces
+      if(spots.has(i-1))hint={a:i-1,w:spots.get(i-1),take:Math.random()<.65,at:2+(Math.random()<.5?1:0)};
+      if(hint&&i>=hint.a+hint.w.length)hint=null;
+      if(P&&!hint&&cool<=0&&i>2&&i<text.length-1&&NB[ch]&&/[a-z]/.test(text[i-2])&&Math.random()<P){   // slips on a key, keeps going, notices, backspaces
         const good=text.slice(0,i-1);let typed=pick(NB[ch]);
         snap(file,set(good+typed),rnd(.5,1.2)/speed,true);
         const extra=Math.floor(rnd(0,3.2));
@@ -205,7 +242,11 @@ function script({rules,lines,open,head=[],js=''},speed,tweak,mist=0){
       }
       cool--;
       const line=set(text.slice(0,i));
-      snap(file,line,rnd(.5,1.6)/speed+(Math.random()<.01?rnd(.2,.6):0),true);
+      const st=snap(file,line,rnd(.5,1.6)/speed+(Math.random()<.01?rnd(.2,.6):0),true);
+      if(hint&&i-hint.a>=1){
+        st.sug={items:suggest(file,hint.w,file==='js'?jsWords:null),n:i-hint.a};
+        if(hint.take&&i-hint.a===hint.at){st.d+=rnd(.22,.4);i=hint.a+hint.w.length-1;hint=null}   // Tab: the word completes itself
+      }
     }
   }
   const hLines=n=>html.slice(0,n).reduce((x,e)=>x+e.split('\n').length,0);
@@ -261,14 +302,21 @@ function script({rules,lines,open,head=[],js=''},speed,tweak,mist=0){
     for(const a of rules)if(a.sel.startsWith('@keyframes')&&r.text.includes(a.sel.split(/\s+/)[1]))typeRule(a);
   }
   typeHtml('<!DOCTYPE html>\n<html>\n');typeHtml('<head>');for(const l of head)typeHtml(l);typeHtml('</head>');typeHtml(open);
-  for(const l of lines){typeHtml(l.s,true);if(pend&&pend.file==='html'&&++pend.since>pend.gap)fixNow()}   // the whole HTML first...
+  let file='html';
+  const goTo=to=>{if(file===to)return;const at=steps.at(-1);snap(file,at.line,1.2,false).tab=to;file=to};   // the pointer clicks the other tab
+  const styleRule=r=>{typeRule(r);if(pend&&pend.file==='css'&&pend.wrong!==undefined&&++pend.since>pend.gap)fixNow()};
+  if(dev){const base=rules.filter(r=>isBase(r.sel));if(base.length){goTo('css');base.forEach(styleRule);goTo('html')}}
+  for(const l of lines){
+    typeHtml(l.s,true);if(pend&&pend.file==='html'&&++pend.since>pend.gap)fixNow();
+    if(dev&&l.el){const mine=rules.filter(r=>!r.done&&styles(r.sel,l.el));if(mine.length){goTo('css');mine.forEach(styleRule);goTo('html')}}
+  }
   if(pend&&pend.file==='html')fixNow();
   typeHtml('</body>\n</html>');
-  snap('html',steps.at(-1).line,1.4,false);steps.at(-1).tab='css';   // pause while the pointer goes to the CSS tab and clicks it
-  rules.forEach(r=>{typeRule(r);if(pend&&pend.file==='css'&&pend.wrong!==undefined&&++pend.since>pend.gap)fixNow()});   // ...then all the CSS
+  const rest=rules.filter(r=>!r.done);                           // everything left: media queries, classes scripts add...
+  if(rest.length){goTo('css');rest.forEach(styleRule)}
   if(pend&&pend.file==='css'&&pend.wrong!==undefined)fixNow();
   if(js){                                                        // ...and then the JavaScript
-    snap('css',steps.at(-1).line,1.2,false);steps.at(-1).tab='js';
+    goTo('js');
     for(const l of js.split('\n')){const n=jsl.push('')-1;type('js',l,v=>{jsl[n]=v;return n},l.length>200)}
   }
   snap(steps.at(-1).file,steps.at(-1).line,5,false);
@@ -807,7 +855,7 @@ function mouse(s,t,E){
   if(M.file!==s.file){M.file=s.file;M.job=null;M.hl=null;M.down=false}
   let drag=false;
   if(s.tab){                                                         // go to the CSS tab and click it
-    if(!M.tabT){M.tabT=t;M.job=null;M.hl=null;mvTo(E.CX+E.TWd*(s.tab==='js'?2.5:1.5),59,t,.7)}
+    if(!M.tabT){M.tabT=t;M.job=null;M.hl=null;mvTo(E.CX+E.TWd*(s.tab==='js'?2.5:s.tab==='css'?1.5:.5),59,t,.7)}
     if(!M.tabClicked&&t-M.tabT>.9){M.tabClicked=1;ripple(M.x,M.y,t)}
   }else{M.tabT=0;M.tabClicked=0}
   if(s.tab){}
@@ -909,7 +957,7 @@ function caretAt(L,idx){let n=0;g.font=MONO;
 let SCR={html:0,css:0,js:0},LAST=0;
 /* ---------- video type: code only, exploring only, or both ---------- */
 function finishedStep(steps){
-  const s=steps[steps.length-1];s.d=0;s.key=false;s.tab=undefined;s.sel=undefined;s.caret=undefined;return s;
+  const s=steps[steps.length-1];s.d=0;s.key=false;s.tab=undefined;s.sug=undefined;s.sel=undefined;s.caret=undefined;return s;
 }
 /* typed = seconds of typing; post = seconds after it (a short hold for code only, the tour otherwise) */
 function planTiming(mode,steps,tour=0,hasPlan=false){
@@ -957,6 +1005,14 @@ function draw(s,t){
     if(i===s.line&&(s.key||t%1<.6))box(cx+ex+1,base+(ry+er)*LH-LH*.44,3,LH*.88,'#fff');
   }
   g.restore();
+  if(s.sug){
+    const n=s.sug.items.length,w=330,h=n*30+8,x=Math.min(curX,1050-w),y=curY+LH*.6+h>1045?curY-LH*.6-h:curY+LH*.6;
+    box(x-1,y-1,w+2,h+2,'#454545');box(x,y,w,h,'#252526');
+    s.sug.items.forEach((it,i)=>{const ry=y+4+i*30;if(!i)box(x+2,ry,w-4,30,'#04395e');
+      text(KIND[s.file],x+10,ry+16,'#75beff','18px monospace');
+      const k=it.toLowerCase().startsWith(s.sug.items[0].slice(0,s.sug.n).toLowerCase())?s.sug.n:0;
+      const nx=text(it.slice(0,k),x+38,ry+16,'#2aaaff','19px monospace');text(it.slice(k),nx,ry+16,'#ddd','19px monospace')});
+  }
   box(1060,38,860,82,'#252526');box(1060,38,200,42,'#1e1e1e');text('◉ Live Preview',1076,60);text('← → ⟳   http://127.0.0.1:5500/index.html',1076,100);
   box(1060,120,860,932,'#fff');if(img)g.drawImage(img,1060,120,860,932);
   box(0,1052,1920,28,'#007acc');text(`⑂ main    Ln ${s.line+1}    ${s.file.toUpperCase()}    ◉ Port: 5500`,16,1066,'#fff');
@@ -976,6 +1032,8 @@ function aiCfg(){const p=$('aiProv').value;
   $('base').value=ls('base')||'';$('aiBase').value=ls('aiBase')||'';if(ls('aiSteps'))$('aiSteps').value=ls('aiSteps');
   aiLoad();
   if(ls('mode'))$('mode').value=ls('mode');
+  if(ls('order'))$('order').value=ls('order');
+  $('order').addEventListener('change',()=>lset('order',$('order').value));
   $('mode').addEventListener('change',()=>lset('mode',$('mode').value));
   $('base').addEventListener('change',()=>lset('base',$('base').value));
   $('aiBase').addEventListener('change',()=>lset('aiBase',$('aiBase').value));
@@ -1009,7 +1067,7 @@ $('go').onclick=async()=>{
     $('amsg').textContent=miss.length?`${miss.length} file(s) could not be loaded, for example ${miss.slice(0,2).join(' and ')}`:(ASSETS.size||PICKED.size?'Fonts, icons and images loaded.':'');
   }catch(e){say('Could not load fonts and images: '+e.message)}
   const mode=$('mode').value,speed=+$('speed').value,parsed=parse($('src').value);
-  let steps=script(parsed,speed,mode==='explore'?0:+$('tweak').value,mode==='explore'?0:+$('mist').value);
+  let steps=script(parsed,speed,mode==='explore'?0:+$('tweak').value,mode==='explore'?0:+$('mist').value,mode!=='explore'&&$('order').value==='dev');
   if(mode==='explore')steps=[finishedStep(steps)];          // no typing: start on the finished page
   const typed=planTiming(mode,steps).typed;
   setSize(+$('tsz').value||1.6);
