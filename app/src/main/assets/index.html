@@ -43,24 +43,35 @@ canvas{width:100%;height:auto;display:block;background:#1e1e1e}
   <svg viewBox="0 0 108 108" aria-hidden="true"><rect width="108" height="108" rx="24" fill="#F1EFE8"/><g fill="none" stroke="#121212" stroke-linecap="round"><g transform="rotate(-24 54 54)"><ellipse cx="54" cy="54" rx="30" ry="10" stroke-width="2.6"/></g><circle cx="54" cy="54" r="16" stroke-width="3.4"/><path d="M54 38C46 46 46 62 54 70M54 38C62 46 62 62 54 70M38 54H70" stroke-width="2.2"/></g></svg>
   <div><h1>VS Vid</h1><p>Type your code, get a coding video</p></div>
 </header>
-<section class="card"><h3>Your HTML and CSS</h3>
+<section class="card"><h3>Your code (HTML, CSS and JS)</h3>
   <textarea id="src" spellcheck="false">&lt;style&gt;
 body { background: #111827; display: flex; justify-content: center; align-items: center; height: 100vh; margin: 0; }
 .card { width: 320px; padding: 30px; border-radius: 20px; background: linear-gradient(135deg, #7c3aed, #06b6d4); text-align: center; }
 h1 { color: white; font-size: 34px; margin: 0 0 12px; }
+.btn { margin-top: 20px; padding: 10px 22px; border: 0; border-radius: 999px; background: white; color: #4c1d95; font-size: 16px; font-weight: 700; cursor: pointer; }
 .dot { width: 60px; height: 60px; margin: auto; border-radius: 50%; border: 2px solid white; animation: pulse 1s infinite; }
 @keyframes pulse { 50% { transform: scale(1.3); } }
 &lt;/style&gt;
 &lt;div class="card"&gt;
   &lt;h1&gt;Hello&lt;/h1&gt;
   &lt;div class="dot"&gt;&lt;/div&gt;
-&lt;/div&gt;</textarea>
+  &lt;button class="btn" id="inc"&gt;Clicked 0 times&lt;/button&gt;
+&lt;/div&gt;
+&lt;script&gt;
+const btn = document.querySelector('#inc');
+let count = 0;
+btn.addEventListener('click', () =&gt; {
+  count++;
+  btn.textContent = 'Clicked ' + count + ' times';
+});
+&lt;/script&gt;</textarea>
 </section>
 <section class="card"><h3>Settings</h3>
   <div class="grid">
     <label>Typing speed <select id="speed"><option value="25">Slow</option><option value="50" selected>Normal</option><option value="100">Fast</option><option value="220">Very fast</option></select></label>
     <label>Value tweaking <select id="tweak"><option value="0">Off</option><option value="0.2">A little</option><option value="0.45" selected>Often</option><option value="1">Every number</option></select></label>
     <label>Human mistakes <select id="mist"><option value="0">Off</option><option value="0.6" selected>A few</option><option value="1">Often</option></select></label>
+    <label>Code layout <select id="layout"><option value="emb" selected>Embedded: one HTML file, each tag styled right after it is written</option><option value="sep">Separate files: index.html, style.css, script.js</option></select></label>
     <label>Text size <select id="tsz"><option value="1.6" selected>Large (easy to read)</option><option value="1.3">Medium</option><option value="1">Small</option></select></label>
     <label>Quality <select id="res"><option value="1280">720p</option><option value="1920">1080p (strong device)</option></select></label>
     <label>Ending logo (optional video or image) <input id="logo" type="file" accept="video/*,image/*"></label>
@@ -127,8 +138,12 @@ function format(rule,pad=''){
   const inner=body.includes('{')?splitTop(body).map(r=>format(r,pad+'  ')):decls(body).map(x=>pad+'  '+x.replace(/\s*\n\s*/g,' ')+';');
   return pad+head+' {\n'+inner.join('\n')+'\n'+pad+'}';
 }
+function dedent(s){const ls=s.replace(/\t/g,'  ').split('\n');while(ls.length&&!ls[0].trim())ls.shift();while(ls.length&&!ls[ls.length-1].trim())ls.pop();
+  const ws=ls.filter(l=>l.trim());if(!ws.length)return[];const ind=Math.min(...ws.map(l=>l.match(/^ */)[0].length));
+  return ls.map(l=>l.slice(Math.min(ind,l.match(/^ */)[0].length)).replace(/\s+$/,'')).filter((l,i,a)=>l||a[i-1]!=='');}
 function parse(text){
   const doc=new DOMParser().parseFromString(text,'text/html');
+  const js=dedent([...doc.querySelectorAll('script')].filter(x=>!x.getAttribute('src')&&(!x.type||/^(text\/javascript|module|application\/javascript)$/i.test(x.type))).map(x=>x.textContent).join('\n'));
   const css=[...doc.querySelectorAll('style')].map(s=>s.textContent).join('\n').replace(/\/\*[\s\S]*?\*\//g,'');
   doc.querySelectorAll('style,script,link,meta,title').forEach(e=>e.remove());
   const rules=splitTop(css).map((r,i)=>({i,text:format(r),sel:r.split('{')[0].trim(),done:false}));
@@ -141,26 +156,33 @@ function parse(text){
     else{lines.push({s:pad+open,el:n});walk(n,pad+'  ');lines.push({s:pad+'</'+n.localName+'>'})}
   }})(doc.body,'  ');
   const attrs=[...doc.body.attributes].map(a=>` ${a.name}="${a.value.replace(/"/g,'&quot;')}"`).join('');
-  return {rules,lines,doc,open:'<body'+attrs+'>'};
+  return {rules,lines,doc,open:'<body'+attrs+'>',js};
 }
 
 /* ---------- build the typing script ---------- */
-function script({rules,lines,doc,open},speed,tweak,mist=0){
+function script({rules,lines,doc,open,js=[]},speed,tweak,mist=0,layout='emb'){
+  const EMB=layout==='emb',IND=EMB?'    ':'';
   /* Steps no longer hold a copy of the whole page each: a step keeps a few indexes and builds its html/css on demand,
      so a long page costs kilobytes instead of gigabytes. */
-  const steps=[],html=[],hfix=[],cfin=[],css=new Map();let lastPut=null,ov=null,pend=null;
-  const cache={s:null,h:'',c:''};
+  const steps=[],html=[],hfix=[],cfin=[],css=new Map(),jsl=[],jfix=[];let lastPut=null,ov=null,pend=null,jsOpen=-1;
+  const cache={s:null,h:'',c:'',j:'',x:''};
   function mk(file,line,d,key){
-    const hn=html.length-1,ht=html[hn],hc=hfix.length,cc=cfin.length,lp=lastPut,o=ov,s={d,file,line,key};
+    const hn=html.length-1,ht=html[hn],hc=hfix.length,cc=cfin.length,lp=lastPut,o=ov,jn=jsl.length-1,jt=jsl[jn],jc=jfix.length,jo=jsOpen,s={d,file,line,key};
     const build=()=>{if(cache.s===s)return;
       const els=html.slice(0,hn);for(let k=0;k<hc;k++)els[hfix[k][0]]=hfix[k][1];
       if(o&&o.file==='html')els[o.i]=o.t;els.push(ht);
       const m=new Map();for(let k=0;k<cc;k++)m.set(cfin[k][0],cfin[k][1]);if(lp)m.set(lp.i,lp.t);if(o&&o.file==='css')m.set(o.i,o.t);
-      cache.s=s;cache.h=els.join('\n');cache.c=[...m.keys()].sort((x,y)=>x-y).map(k=>m.get(k)).join('\n')};
-    Object.defineProperties(s,{html:{get(){build();return cache.h},enumerable:true},css:{get(){build();return cache.c},enumerable:true}});
+      const cs=[...m.keys()].sort((x,y)=>x-y).map(k=>m.get(k)).join('\n');
+      const jl=jsl.slice(0,jn);for(let k=0;k<jc;k++)jl[jfix[k][0]]=jfix[k][1];if(o&&o.file==='js')jl[o.i]=o.t;if(jn>=0)jl.push(jt);
+      const jx=jl.join('\n');cache.s=s;cache.h=els.join('\n');cache.c=cs;cache.j=jx;
+      if(EMB){const parts=[];els.forEach((e,i)=>{parts.push(e);if(i===0&&cs)parts.push(cs);if(i===jo&&jx)parts.push(jx)});cache.x=parts.join('\n')}};
+    // html and css are what the preview draws; code is the text the editor shows (one merged file when embedded)
+    Object.defineProperties(s,{html:{get(){build();return cache.h},enumerable:true},css:{get(){build();return cache.c},enumerable:true},js:{get(){build();return cache.j},enumerable:true},
+      code:{get(){build();return EMB?cache.x:file==='css'?cache.c:file==='js'?cache.j:cache.h},enumerable:true}});
     return s;
   }
-  const snap=(file,line,d,key)=>{const s=mk(file,line,d,key);steps.push(s);return s};
+  /* embedded: the css and js live inside the one html file, so their line numbers are moved down to where they sit in it */
+  const snap=(file,line,d,key)=>{if(EMB&&file!=='html'){line+=file==='css'?cssOff():jsOff();file='html'}const s=mk(file,line,d,key);steps.push(s);return s};
   const pick=a=>a[Math.floor(Math.random()*a.length)];
   const NB={};['qwertyuiop','asdfghjkl','zxcvbnm'].forEach((row,r,R)=>[...row].forEach((c,i)=>{NB[c]=[row[i-1],row[i+1],R[r-1]&&R[r-1][i],R[r+1]&&R[r+1][i]].filter(Boolean)}));
   /* a human typo in one word: swapped letters, a missing letter or a doubled one */
@@ -192,7 +214,8 @@ function script({rules,lines,doc,open},speed,tweak,mist=0){
       snap(file,line,rnd(.5,1.6)/speed+(Math.random()<.01?rnd(.2,.6):0),true);
     }
   }
-  const hLines=n=>html.slice(0,n).reduce((x,e)=>x+e.split('\n').length,0);
+  const lc=a=>a.reduce((x,e)=>x+e.split('\n').length,0),hBase=n=>lc(html.slice(0,n))+(EMB&&n>0?lc([...css.values()]):0);
+  const hLines=n=>hBase(n)+(EMB&&jsOpen>=0&&n>jsOpen?lc(jsl):0),jBefore=n=>lc(jsl.slice(0,n)),cssOff=()=>html.length?html[0].split('\n').length:0,jsOff=()=>jsOpen>=0?hBase(jsOpen+1):0;
   const cssBefore=i=>[...css.keys()].filter(k=>k<i).reduce((n,k)=>n+css.get(k).split('\n').length,0);
   function typeHtml(s,human){
     const n=html.push('')-1,b=hLines(n);let text=s;
@@ -201,17 +224,24 @@ function script({rules,lines,doc,open},speed,tweak,mist=0){
       if(w){text=w.text;pend={file:'html',i:n,wrong:w.text,fixed:s,lineIdx:0,bad:w.bad,right:w.right,gap:3+Math.floor(Math.random()*6),since:0}}}
     type('html',text,v=>{html[n]=v;return b+v.split('\n').length-1},text.length>300);
   }
+  function typeJs(s,human){
+    const n=jsl.push('')-1,b=jBefore(n);let text=s;
+    if(human&&mist&&!pend&&s.trim().length>18&&s.length<=300&&!/^\s*(\/\/|\/\*|\*)/.test(s)&&Math.random()<.08*mist){
+      const w=wrongify(s);
+      if(w){text=w.text;pend={file:'js',i:n,wrong:w.text,fixed:s,lineIdx:0,bad:w.bad,right:w.right,gap:3+Math.floor(Math.random()*6),since:0}}}
+    type('js',text,v=>{jsl[n]=v;return b+v.split('\n').length-1},text.length>300);
+  }
   /* go back to an earlier mistake: the editor scrolls up, the pointer double-clicks the wrong word, the right one is typed in */
   function fixNow(){
     const p=pend;pend=null;
     const ls=p.wrong.split('\n'),col=ls[p.lineIdx].lastIndexOf(p.bad),off=ls.slice(0,p.lineIdx).reduce((n,x)=>n+x.length+1,0)+col;
-    const lineNo=(p.file==='html'?hLines(p.i):cssBefore(p.i))+p.lineIdx;
+    const lineNo=(p.file==='html'?hLines(p.i):p.file==='js'?jBefore(p.i):cssBefore(p.i))+p.lineIdx;
     snap(p.file,lineNo,rnd(.9,1.4),false).sel=p.bad;
     for(let k=1;k<=p.right.length;k++){
       ov={file:p.file,i:p.i,t:p.wrong.slice(0,off)+p.right.slice(0,k)+p.wrong.slice(off+p.bad.length)};
       snap(p.file,lineNo,rnd(.9,1.8)/speed+.05,true).caret=col+k;
     }
-    (p.file==='html'?hfix:cfin).push([p.i,p.fixed]);ov=null;
+    (p.file==='html'?hfix:p.file==='js'?jfix:cfin).push([p.i,p.fixed]);ov=null;
     snap(p.file,lineNo,rnd(.5,.9),false);
   }
   function typeRule(r){
@@ -244,14 +274,51 @@ function script({rules,lines,doc,open},speed,tweak,mist=0){
     if(pend&&pend.file==='css'&&pend.i===r.i&&pend.wrong===undefined){pend.wrong=base;pend.fixed=r.text}
     for(const a of rules)if(a.sel.startsWith('@keyframes')&&r.text.includes(a.sel.split(/\s+/)[1]))typeRule(a);
   }
-  typeHtml('<!DOCTYPE html>\n<html>\n');typeHtml(open);
-  for(const l of lines){typeHtml(l.s,true);if(pend&&pend.file==='html'&&++pend.since>pend.gap)fixNow()}   // the whole HTML first...
+  /* Embedded layout: which tag does a rule belong to? The first element on the page that it styles. -1 = the whole page (body, *, :root...) */
+  function ruleSlot(r,els){
+    const heads=[];
+    if(r.sel.startsWith('@')){
+      if(/^@(media|supports|container|layer)/.test(r.sel)){for(const m of r.text.matchAll(/([^{}]+)\{/g)){const h=m[1].trim();if(!h.startsWith('@'))heads.push(h)}}
+      else if(/^@(font-face|import|charset|property|page)/.test(r.sel))return -1;
+      else return Infinity;                              // @keyframes: typed together with the first rule that uses it
+    }else heads.push(r.sel);
+    let best=Infinity;
+    for(const h of heads.flatMap(x=>x.split(','))){
+      const c=h.replace(/::?[\w-]+(\([^)]*\))?/g,'').replace(/\s+/g,' ').trim();
+      if(!c||/^(html|body|\*)$/.test(c)){best=-1;break}
+      try{for(let k=0;k<els.length&&k<best;k++)if(els[k]&&els[k].matches(c)){best=k;break}}catch{}
+    }
+    return best;
+  }
+  const rulesAt=new Map();
+  if(EMB){
+    const els=lines.map(l=>l.el||null);
+    rules.forEach(r=>{r.slot=ruleSlot(r,els);r.text=r.text.split('\n').map(l=>'    '+l).join('\n')});
+    rules.forEach(r=>{if(!rulesAt.has(r.slot))rulesAt.set(r.slot,[]);rulesAt.get(r.slot).push(r)});
+  }
+  const cssPend=()=>{if(pend&&pend.file==='css'&&pend.wrong!==undefined&&++pend.since>pend.gap)fixNow()};
+  const jsPend=()=>{if(pend&&pend.file==='js'&&++pend.since>pend.gap)fixNow()};
+  const styleFor=k=>{for(const r of rulesAt.get(k)||[]){typeRule(r);cssPend()}};   // jump to the css and style the tag that was just written
+  typeHtml(EMB?'<!DOCTYPE html>\n<html>\n<head>\n  <style>':'<!DOCTYPE html>\n<html>\n<head>\n  <link rel="stylesheet" href="style.css">\n</head>');
+  if(EMB)typeHtml('  </style>\n</head>');
+  typeHtml(open);
+  if(EMB)styleFor(-1);
+  lines.forEach((l,k)=>{typeHtml(l.s,true);if(pend&&pend.file==='html'&&++pend.since>pend.gap)fixNow();if(EMB&&l.el)styleFor(k)});   // write a tag, style it right away
   if(pend&&pend.file==='html')fixNow();
-  typeHtml('</body>\n</html>');
-  snap('html',steps.at(-1).line,1.4,false);steps.at(-1).tab='css';   // pause while the pointer goes to the CSS tab and clicks it
-  rules.forEach(r=>{typeRule(r);if(pend&&pend.file==='css'&&pend.wrong!==undefined&&++pend.since>pend.gap)fixNow()});   // ...then all the CSS
-  if(pend&&pend.file==='css'&&pend.wrong!==undefined)fixNow();
-  snap('css',steps.at(-1).line,5,false);
+  if(EMB){
+    for(const r of rules)if(!r.done){typeRule(r);cssPend()}                        // rules for tags that never appeared
+    if(pend&&pend.file==='css'&&pend.wrong!==undefined)fixNow();
+    if(js.length){typeHtml('  <script>');jsOpen=html.length-1;typeHtml('  <\/script>');js.forEach(l=>{typeJs(IND+l,true);jsPend()});if(pend&&pend.file==='js')fixNow()}
+    typeHtml('</body>\n</html>');
+  }else{
+    if(js.length)typeHtml('  <script src="script.js"><\/script>');
+    typeHtml('</body>\n</html>');
+    snap('html',steps.at(-1).line,1.4,false);steps.at(-1).tab='css';   // pause while the pointer goes to the CSS tab and clicks it
+    rules.forEach(r=>{typeRule(r);cssPend()});                                 // ...then all the CSS
+    if(pend&&pend.file==='css'&&pend.wrong!==undefined)fixNow();
+    if(js.length){snap('css',steps.at(-1).line,1.4,false);steps.at(-1).tab='js';js.forEach(l=>{typeJs(l,true);jsPend()});if(pend&&pend.file==='js')fixNow()}   // ...then the JS tab
+  }
+  snap(EMB?'html':js.length?'js':'css',steps.at(-1).line,5,false);
   return steps;
 }
 
@@ -370,6 +437,7 @@ function rewriteDoc(p){
 let img=null,busy=false,anim=[],domKey='',lastSc=-1,PS=0,POST=false,maxScroll=0;
 function loadDoc(s){
   const d=$('fr').contentDocument,p=new DOMParser().parseFromString(s.html.replace(/<[^>]*$/,''),'text/html');
+  p.querySelectorAll('script,link[href="style.css"]').forEach(e=>e.remove());
   const st=p.createElement('style');st.textContent=rewriteCss(EXTRA_CSS+'\n'+s.css)+(EX.on?'\n*{transition:none!important}':'');p.head.append(st);
   rewriteDoc(p);
   d.replaceChild(d.importNode(p.documentElement,true),d.documentElement);
@@ -378,7 +446,7 @@ function loadDoc(s){
 }
 function renderPreview(s,t){
   if(busy)return;
-  const d=$('fr').contentDocument, key=s.html+'\u0000'+s.css+'\u0000'+EX.key, moving=/animation/.test(s.css), sc=Math.round(PS);
+  const d=$('fr').contentDocument, key=s.html+'\u0000'+s.css+'\u0000'+EX.key+(POST?'p':''), moving=/animation/.test(s.css), sc=Math.round(PS);
   if(key===domKey&&!moving&&sc===lastSc)return;
   if(key!==domKey){
     domKey=key;loadDoc(s);
@@ -407,16 +475,70 @@ function scrollAt(u,D){ // wait, scroll down, hold, scroll back up
   return 0;
 }
 
+/* ---------- live JavaScript: your scripts run in a sandboxed frame so the AI tester can test what they really do ----------
+   The frame has no access to this app (sandbox without allow-same-origin); it only answers commands sent with postMessage. */
+const LIVE={f:null,id:0,wait:new Map(),on:false,src:''};
+const LIVE_RUNNER='('+function(){
+  const LOGS=[],ERRS=[],oLog=console.log;
+  console.log=function(){LOGS.push([].map.call(arguments,String).join(' ').slice(0,120));oLog.apply(console,arguments)};
+  addEventListener('error',e=>{ERRS.push(String(e.message||e.error))});
+  addEventListener('unhandledrejection',e=>{ERRS.push('Unhandled promise rejection: '+String(e.reason))});
+  addEventListener('click',e=>{const a=e.target&&e.target.closest&&e.target.closest('a[href]');if(a&&!/^#/.test(a.getAttribute('href')))e.preventDefault()},true);   // never leave the page
+  const kids=e=>[].filter.call(e.children,c=>c.localName!=='script');   // the preview copy has no <script>, so positions must not count them
+  const at=p=>{let e=document.body;for(const i of p){if(!e)return null;e=kids(e)[i]}return e};
+  function snap(){const b=document.body;if(!b)return{dom:'',txt:''};
+    const c=b.cloneNode(true),S=[b,...b.querySelectorAll('*')],D=[c,...c.querySelectorAll('*')];
+    S.forEach((x,i)=>{const d=D[i];if(!d)return;const n=x.localName;   // write the live state (checked, typed text, open) back into attributes
+      if(n==='input'){const t=(x.type||'').toLowerCase();if(t==='checkbox'||t==='radio'){x.checked?d.setAttribute('checked',''):d.removeAttribute('checked')}else if(t!=='file'&&t!=='password')d.setAttribute('value',x.value)}
+      else if(n==='textarea')d.textContent=x.value;
+      else if(n==='option'){x.selected?d.setAttribute('selected',''):d.removeAttribute('selected')}
+      else if(n==='details'){x.open?d.setAttribute('open',''):d.removeAttribute('open')}
+      else if(n==='canvas'){try{const im=document.createElement('img');im.src=x.toDataURL();im.className=x.className;im.id=x.id;im.setAttribute('style',x.getAttribute('style')||'');im.width=x.width;im.height=x.height;d.replaceWith(im)}catch(e){}}});
+    c.querySelectorAll('script').forEach(x=>x.remove());const h=document.documentElement;
+    return{dom:c.innerHTML,txt:(b.innerText||b.textContent||'').replace(/\s+/g,' ').trim().slice(0,500),hc:h.className,hs:h.getAttribute('style')||'',bc:b.className,bs:b.getAttribute('style')||'',errors:ERRS.slice(-4),logs:LOGS.slice(-4)}}
+  addEventListener('message',async e=>{const m=e.data;if(!m||m.vsv!==1)return;let err='';
+    try{const el=m.path?at(m.path):null;
+      if(m.cmd==='click'&&el){['mouseover','mousedown','mouseup'].forEach(t=>el.dispatchEvent(new MouseEvent(t,{bubbles:true,cancelable:true})));el.click()}
+      else if(m.cmd==='hover'&&el)['mouseover','mouseenter','mousemove'].forEach(t=>el.dispatchEvent(new MouseEvent(t,{bubbles:t!=='mouseenter'})));
+      else if(m.cmd==='unhover'&&el)['mouseout','mouseleave'].forEach(t=>el.dispatchEvent(new MouseEvent(t,{bubbles:t!=='mouseleave'})));
+      else if(m.cmd==='input'&&el){el.focus&&el.focus();el.value=m.value;el.dispatchEvent(new Event('input',{bubbles:true}));if(m.final)el.dispatchEvent(new Event('change',{bubbles:true}))}
+      else if(m.cmd==='scroll'){scrollTo(0,m.y);dispatchEvent(new Event('scroll'))}
+    }catch(x){err=String(x&&x.message||x)}
+    await new Promise(r=>setTimeout(r,m.wait||250));
+    parent.postMessage(Object.assign({vsvLive:1,id:m.id,err},snap()),'*')});
+  addEventListener('load',()=>setTimeout(()=>parent.postMessage(Object.assign({vsvLive:1,id:0,ready:1},snap()),'*'),600));
+}+')()';
+window.addEventListener('message',e=>{const d=e.data;if(!d||d.vsvLive!==1||!LIVE.f||e.source!==LIVE.f.contentWindow)return;const w=LIVE.wait.get(d.id);if(w){LIVE.wait.delete(d.id);w(d)}});
+function liveHtml(src){
+  const base=($('base').value||'').trim(),tag=base?'<base href="'+base.replace(/"/g,'&quot;')+'">':'',run='<script>'+LIVE_RUNNER+'<\/script>';
+  if(/<head[^>]*>/i.test(src))return src.replace(/<head[^>]*>/i,m=>m+tag+run);
+  if(/<html[^>]*>/i.test(src))return src.replace(/<html[^>]*>/i,m=>m+'<head>'+tag+run+'</head>');
+  return '<!doctype html><html><head>'+tag+run+'</head><body>'+src+'</body></html>';
+}
+function liveStop(){if(LIVE.f){LIVE.f.remove();LIVE.f=null}LIVE.on=false;LIVE.wait.clear()}
+function liveCmd(cmd,args={},wait){return new Promise(ok=>{const id=++LIVE.id,to=setTimeout(()=>{LIVE.wait.delete(id);ok({dom:null,err:'The page did not answer'})},6000);
+  LIVE.wait.set(id,r=>{clearTimeout(to);ok(r)});LIVE.f.contentWindow.postMessage({vsv:1,id,cmd,wait,...args},'*')})}
+async function liveStart(src,jsText){
+  liveStop();const f=document.createElement('iframe');f.setAttribute('sandbox','allow-scripts');f.style.cssText='position:fixed;left:-9999px;width:860px;height:932px;border:0';
+  LIVE.f=f;LIVE.src=(jsText||'').slice(0,6000);document.body.appendChild(f);
+  const ready=new Promise(ok=>{LIVE.wait.set(0,ok);setTimeout(()=>{if(LIVE.wait.get(0)===ok){LIVE.wait.delete(0);ok(null)}},7000)});
+  f.srcdoc=liveHtml(src);const r=await ready;if(!r||r.dom==null){liveStop();return null}LIVE.on=true;return r}
+const pathOf=(d,el)=>{const p=[];for(let e=el;e&&e!==d.body;e=e.parentElement)p.unshift([...e.parentElement.children].indexOf(e));return p};
+
 /* ---------- AI explorer: when the typing is over, an AI takes the pointer and tests the finished page ----------
    The preview page does not run scripts, so the explorer works with what CSS alone can do: scrolling, hovering,
    menus built on checkboxes / labels, <details>, anchor links and typing into fields. :hover and :focus rules are
    rewritten into classes (see rewriteCss) so the pointer's hover is really visible in the video. */
-const EX={on:false,plan:null,st:null,key:'',i:0,sc:null,total:0};
-const exInit=()=>({hover:-1,focus:-1,checked:{},open:{},vals:{}});
-const exKey=()=>{const s=EX.st;return s.hover+'|'+s.focus+'|'+JSON.stringify(s.checked)+JSON.stringify(s.open)+JSON.stringify(s.vals)};
+const EX={on:false,plan:null,st:null,key:'',i:0,sc:null,total:0,base:null,planning:false};
+const exInit=()=>({hover:-1,focus:-1,checked:{},open:{},vals:{},...(EX.base||{})});
+const exKey=()=>{const s=EX.st;return s.hover+'|'+s.focus+'|'+JSON.stringify(s.checked)+JSON.stringify(s.open)+JSON.stringify(s.vals)+'|'+(s.dv||0)};
 EX.st=exInit();EX.key=exKey();
 function applyEx(d){
-  const els=[...d.body.querySelectorAll('*')],s=EX.st;
+  const s=EX.st;
+  if(s.dom!=null&&(POST||EX.planning)){   // the page after your JavaScript ran (clicks, timers...)
+    d.body.innerHTML=s.dom;rewriteDoc(d.body);d.body.className=s.bc||'';s.bs?d.body.setAttribute('style',s.bs):d.body.removeAttribute('style');
+    d.documentElement.className=s.hc||'';s.hs?d.documentElement.setAttribute('style',s.hs):d.documentElement.removeAttribute('style')}
+  const els=[...d.body.querySelectorAll('*')];
   for(let e=els[s.hover];e&&e!==d.documentElement;e=e.parentElement)e.classList.add('vsv-h');
   if(els[s.focus]){els[s.focus].classList.add('vsv-f');for(let e=els[s.focus];e&&e!==d.documentElement;e=e.parentElement)e.classList.add('vsv-fw')}
   for(const k in s.checked){const e=els[k];if(!e)continue;if(s.checked[k]){e.setAttribute('checked','');e.checked=true}else{e.removeAttribute('checked');e.checked=false}}
@@ -461,7 +583,8 @@ const PROVIDERS={
   groq:{label:'Groq',model:'meta-llama/llama-4-scout-17b-16e-instruct'},   // the explorer needs a model that can see images
   custom:{label:'Custom (OpenAI-compatible)',model:''}
 };
-const EX_SYS='You are testing a web page that someone has just finished coding. You see a screenshot of it in a phone-sized window and a list of its interactive elements with page coordinates. Explore it like a curious visitor so the whole page gets checked: scroll through every section, hover over and click navigation links, menus (including a hamburger menu if the layout shows one), buttons, accordions and form fields, and type into inputs. Do one action at a time. Do not repeat an action. Call "finish" once you have seen everything. Reply with ONLY one JSON object and nothing else, for example {"action":"click","id":12,"note":"opening the menu"}. Fields: action ("hover", "click", "scroll", "type" or "finish"); id (element id from the list, for hover, click and type); scroll_to (page y in pixels, for scroll); text (what to type, for type); note (one short sentence about what you are checking).';
+const JS_HINT=' If the page has JavaScript its source is included below the element list: read it to understand what each handler, timer and function is meant to do, then test those behaviours (click every button that has a handler, type into inputs the code reads, scroll if the code reacts to scrolling) and check after each action that the page reacted as the code intends. After every action you are told whether the JavaScript changed the page.';
+const EX_SYS='You are testing a web page that someone has just finished coding. You see a screenshot of it in a phone-sized window and a list of its interactive elements with page coordinates. Explore it like a curious visitor so the whole page gets checked: scroll through every section, hover over and click navigation links, menus (including a hamburger menu if the layout shows one), buttons, accordions and form fields, and type into inputs. Do one action at a time. Do not repeat an action. Call "finish" once you have seen everything. Reply with ONLY one JSON object and nothing else, for example {"action":"click","id":12,"note":"opening the menu"}. Fields: action ("hover", "click", "scroll", "type" or "finish"); id (element id from the list, for hover, click and type); scroll_to (page y in pixels, for scroll); text (what to type, for type); note (one short sentence about what you are checking); issue (optional, one short sentence, only when you found a bug such as a button that does nothing, a wrong result or a JavaScript error).'+JS_HINT;
 /* https://host -> https://host/v1/chat/completions ; https://host/v1 -> .../v1/chat/completions */
 function customUrl(base){
   let b=(base||'').trim().replace(/\/+$/,'');if(/\/chat\/completions$/.test(b))return b;
@@ -535,36 +658,38 @@ async function aiTest(c){   // a tiny text-only request: checks the key, the mod
 }
 /* the loop: look, ask, work out what happens, and write it down as a timeline the recording plays back */
 async function exploreLoop(c){
-  const plan=[];let T=.6,py=0,st=exInit(),lastSig='',warn='';const hist=[];
+  const plan=[],report=[];let T=.6,py=0,st=exInit(),lastSig='',warn='',note='';const hist=[];
   const snap=()=>JSON.parse(JSON.stringify(st));
-  const scrollTo=ny=>{ny=Math.max(0,Math.min(c.maxScroll,Math.round(ny)));if(Math.abs(ny-py)<8)return;
+  const scrollTo=async ny=>{ny=Math.max(0,Math.min(c.maxScroll,Math.round(ny)));if(Math.abs(ny-py)<8)return;
+    if(c.onScroll)note=(await c.onScroll(ny,st))||note;
     st.hover=-1;const dur=Math.max(.9,Math.min(2.4,Math.abs(ny-py)/650+.6));
     plan.push({t:T,type:'scroll',from:py,to:ny,dur,st:snap()});T+=dur+.35;py=ny};
   for(let n=0;n<c.steps;n++){
     c.onMsg(n,c.steps);
     const L=await c.look(st,py);
-    const info=`The page is 860px wide and ${L.pageH}px tall. The screenshot shows y=${py} to y=${py+932}. Step ${n+1} of ${c.steps}.\nInteractive elements (id | tag | text | x,y,w,h in page pixels):\n`+L.list.map(e=>`${e.id} | ${e.tag} | "${e.text}" | ${e.x},${e.y},${e.w},${e.h}`).join('\n')+'\nDone so far: '+(hist.length?hist.join('; '):'nothing yet')+'.';
+    const info=`The page is 860px wide and ${L.pageH}px tall. The screenshot shows y=${py} to y=${py+932}. Step ${n+1} of ${c.steps}.\nInteractive elements (id | tag | text | x,y,w,h in page pixels):\n`+L.list.map(e=>`${e.id} | ${e.tag} | "${e.text}" | ${e.x},${e.y},${e.w},${e.h}`).join('\n')+'\nDone so far: '+(hist.length?hist.join('; '):'nothing yet')+'.'+(c.jsInfo?'\n\nThe page has JavaScript. Its source:\n'+c.jsInfo:'')+(note?'\nWhat happened after your last action: '+note:'');note='';
     let a;try{a=await c.ask(L.img,info)}catch(e){if(!plan.length)throw e;warn=e.message;break}
+    if(a.issue)report.push(String(a.issue).slice(0,220));
     if(a.action==='finish')break;
     const el=L.list.find(e=>e.id===a.id);let act=a.action;
     const sig=act+'|'+(a.id??'')+'|'+(a.scroll_to??'');
     if(sig===lastSig||(act!=='scroll'&&!el)){if(py>=c.maxScroll-8)break;act='scroll';a={...a,scroll_to:py+700}}   // a repeat or a made-up id: just look further down
     lastSig=sig;
-    if(act==='scroll'){scrollTo(a.scroll_to??py+700);hist.push('scrolled to y='+py)}
+    if(act==='scroll'){await scrollTo(a.scroll_to??py+700);hist.push('scrolled to y='+py)}
     else{
-      const cy=el.y+el.h/2;if(cy-py<70||cy-py>860)scrollTo(cy-466);
+      const cy=el.y+el.h/2;if(cy-py<70||cy-py>860)await scrollTo(cy-466);
       st.hover=-1;plan.push({t:T,type:'move',x:el.x+el.w/2,y:el.y+el.h/2-py,dur:.85,st:snap()});T+=.95;
-      st.hover=el.id;plan.push({t:T,type:'hover',st:snap()});T+=act==='hover'?1.2:.35;
+      st.hover=el.id;if(c.onHover)note=(await c.onHover(el.id,st))||note;plan.push({t:T,type:'hover',st:snap()});T+=act==='hover'?1.2:.35;
       if(act==='click'||act==='type'){
-        const ef=c.effect(el.id,st);
+        const ef=await c.effect(el.id,st);if(ef.note)note=ef.note;
         plan.push({t:T,type:'click',st:snap()});T+=.4;
-        if(ef.scrollY!=null)scrollTo(ef.scrollY-70);
-        if(act==='type'&&a.text){const tx=String(a.text).slice(0,40);for(let k=1;k<=tx.length;k++){st.vals[el.id]=tx.slice(0,k);plan.push({t:T,type:'key',st:snap()});T+=.08+Math.random()*.07}T+=.5}
+        if(ef.scrollY!=null)await scrollTo(ef.scrollY-70);
+        if(act==='type'&&a.text){const tx=String(a.text).slice(0,40);for(let k=1;k<=tx.length;k++){st.vals[el.id]=tx.slice(0,k);plan.push({t:T,type:'key',st:snap()});T+=.08+Math.random()*.07}if(c.onType){note=(await c.onType(el.id,st,tx))||note;plan.push({t:T,type:'key',st:snap()});T+=.3}T+=.5}
         T+=.5}
       hist.push(act+' "'+el.text+'"'+(act==='type'?' with "'+a.text+'"':''));
     }
   }
-  return{plan,total:plan.length?T+1.2:0,warn};
+  return{plan,total:plan.length?T+1.2:0,warn,report};
 }
 function previewSvgText(d){
   const xml=new XMLSerializer().serializeToString(d.documentElement);
@@ -578,15 +703,32 @@ async function shotB64(d,py){
   return c.toDataURL('image/jpeg',.75).split(',')[1];
 }
 async function explore(last,cfg,say){
-  const hold={};EX.on=true;
-  const r=await exploreLoop({steps:cfg.steps,maxScroll,
-    onMsg:(n,N)=>say(`AI is exploring the page… step ${n+1} of ${N}`),
-    look:async(st,py)=>{EX.st=JSON.parse(JSON.stringify(st));EX.key=exKey();const d=loadDoc(last);hold.d=d;
-      const c=collectEls(d);hold.els=c.els;return{list:c.list,pageH:c.pageH,img:await shotB64(d,py)}},
-    effect:(id,st)=>{hold.d.documentElement.style.transform='';return exEffect(hold.d,hold.els,id,st,e=>e.getBoundingClientRect().top)},
-    ask:(img,info)=>askAI(cfg,img,info)});
-  EX.st=exInit();EX.key=exKey();domKey='';
-  return r;
+  const hold={};EX.on=true;EX.planning=true;
+  const live=LIVE.on,seen=new Set();let hov=null;
+  const top=e=>e.getBoundingClientRect().top;
+  /* take the page that the live JavaScript produced; true when it differs from before */
+  const adopt=(st,r)=>{if(!r||r.dom==null)return false;const ch=r.dom!==st.dom;if(ch){st.dom=r.dom;st.dv=(st.dv||0)+1}
+    st.hc=r.hc;st.hs=r.hs;st.bc=r.bc;st.bs=r.bs;st.checked={};st.open={};st.vals={};(r.errors||[]).forEach(e=>seen.add('JavaScript error: '+e));return ch};
+  const noteOf=(r,ch)=>(ch?'The JavaScript ran and the page changed. The visible text now starts: "'+(r.txt||'').slice(0,160)+'".':'Nothing on the page visibly changed.')+(r.err?' (error: '+r.err+')':'')+((r.errors||[]).length?' JavaScript error: '+r.errors.slice(-1)[0]:'');
+  const endHover=async st=>{if(hov){const r=await liveCmd('unhover',{path:hov});hov=null;adopt(st,r)}};
+  try{
+    const r=await exploreLoop({steps:cfg.steps,maxScroll,jsInfo:live?LIVE.src:'',
+      onMsg:(n,N)=>say(`AI is exploring the page… step ${n+1} of ${N}`),
+      look:async(st,py)=>{EX.st=JSON.parse(JSON.stringify(st));EX.key=exKey();const d=loadDoc(last);hold.d=d;
+        const c=collectEls(d);hold.els=c.els;return{list:c.list,pageH:c.pageH,img:await shotB64(d,py)}},
+      effect:async(id,st)=>{hold.d.documentElement.style.transform='';
+        if(!live)return exEffect(hold.d,hold.els,id,st,top);
+        await endHover(st);
+        const tmp=JSON.parse(JSON.stringify(st)),ef=exEffect(hold.d,hold.els,id,tmp,top);   // the CSS side: focus and in-page link scrolling
+        const res=await liveCmd('click',{path:pathOf(hold.d,hold.els[id])}),ch=adopt(st,res);st.focus=tmp.focus;
+        return{...ef,note:noteOf(res,ch)}},
+      onHover:live?async(id,st)=>{await endHover(st);hov=pathOf(hold.d,hold.els[id]);const res=await liveCmd('hover',{path:hov});return adopt(st,res)?'Hovering changed the page.':''}:null,
+      onScroll:live?async(ny,st)=>{await endHover(st);const res=await liveCmd('scroll',{y:ny});return adopt(st,res)?'Scrolling made the JavaScript change the page.':''}:null,
+      onType:live?async(id,st,tx)=>{const res=await liveCmd('input',{path:pathOf(hold.d,hold.els[id]),value:tx,final:true}),ch=adopt(st,res);st.vals[id]=tx;return noteOf(res,ch)}:null,
+      ask:(img,info)=>askAI(cfg,img,info)});
+    r.report=[...new Set([...r.report,...seen])];
+    return r;
+  }finally{EX.planning=false;EX.st=exInit();EX.key=exKey();domKey=''}
 }
 /* playback while recording: u = seconds since the typing finished, t = recording clock */
 function exStart(){EX.i=0;EX.sc=null;EX.st=exInit();EX.key=exKey()}
@@ -615,7 +757,7 @@ function mouse(s,t,E){
   if(M.file!==s.file){M.file=s.file;M.job=null;M.hl=null;M.down=false}
   let drag=false;
   if(s.tab){                                                         // go to the CSS tab and click it
-    if(!M.tabT){M.tabT=t;M.job=null;M.hl=null;mvTo(E.CX+E.TWd*1.5,59,t,.7)}
+    if(!M.tabT){M.tabT=t;M.job=null;M.hl=null;mvTo(E.CX+E.TWd*(Math.max(0,TABS.files.indexOf(s.tab))+.5),59,t,.7)}
     if(!M.tabClicked&&t-M.tabT>.9){M.tabClicked=1;ripple(M.x,M.y,t)}
   }else{M.tabT=0;M.tabClicked=0}
   if(s.tab){}
@@ -676,7 +818,16 @@ let TS=1.6,MONO='27px Consolas,Menlo,"Droid Sans Mono",monospace',UI='20px sans-
 const setSize=k=>{TS=k;MONO=Math.round(17*k)+'px Consolas,Menlo,"Droid Sans Mono",monospace';UI=Math.round(17*Math.min(k,1.25))+'px sans-serif'};
 function box(x,y,w,h,c){g.fillStyle=c;g.fillRect(x,y,w,h)}
 function text(s,x,y,c='#ddd',f=UI){g.fillStyle=c;g.font=f;g.fillText(s,x,y);return x+g.measureText(s).width}
+/* which language is each line? (an embedded html file holds <style> and <script> blocks) */
+function langs(all,file){if(file==='css'||file==='js')return all.map(()=>file);let m='html';
+  return all.map(l=>{const lo=l.toLowerCase();let r=m;
+    if(m==='html'){if(/<style[\s>]/.test(lo)&&!/<\/style>/.test(lo))m='css';else if(/<script[\s>]/.test(lo)&&!/<\/script>/.test(lo))m='js'}
+    else if(m==='css'&&/<\/style>/.test(lo)){m='html';r='html'}
+    else if(m==='js'&&/<\/script>/.test(lo)){m='html';r='html'}
+    return r})}
 function toks(line,file){const out=[];
+  if(file==='js'){const re=/(\/\/.*$|\/\*.*?\*\/)|("(?:[^"\\]|\\.)*"?|'(?:[^'\\]|\\.)*'?|`[^`]*`?)|\b(const|let|var|function|return|if|else|for|while|do|new|class|extends|async|await|import|export|from|default|true|false|null|undefined|this|of|in|typeof|instanceof|switch|case|break|continue|try|catch|finally|throw)\b|(-?\b\d+\.?\d*)|([A-Za-z_$][\w$]*(?=\())|([\w$]+|\s+|.)/g;
+    for(const m of line.matchAll(re))out.push([m[0],m[1]?'#6a9955':m[2]?'#ce9178':m[3]?'#569cd6':m[4]?'#b5cea8':m[5]?'#dcdcaa':'#d4d4d4']);return out}
   const re=file==='html'?/(<\/?!?[\w-]*|\/?>)|("[^"]*"?)|([\w-]+(?==))|([^<>"=\s]+|\s+|.)/g
     :/(^\s*[\w-]+(?=:\s))|(#[0-9a-fA-F]{3,8}\b|"[^"]*")|(-?\d*\.?\d+(?:px|%|em|rem|deg|s|vh|vw)?)|([\w-]+(?=\())|([\w-]+|\s+|.)/g;
   const sel=file==='css'&&/(\{|,)\s*$/.test(line);
@@ -708,7 +859,7 @@ function layoutLine(line,file,sel,maxW){
 function caretAt(L,idx){let n=0;g.font=MONO;
   for(let r=0;r<L.rows.length;r++)for(const tk of L.rows[r]){if(idx<=n+tk.t.length)return{x:tk.x+g.measureText(tk.t.slice(0,idx-n)).width,row:r};n+=tk.t.length}
   return{x:L.endX,row:L.endRow}}
-let SCR={html:0,css:0},LAST=0;
+let SCR={html:0,css:0,js:0},LAST=0,TABS={names:['index.html','style.css'],files:['html','css']};
 function draw(s,t){
   g.setTransform(cv.width/1920,0,0,cv.width/1920,0,0);g.textBaseline='middle';
   box(0,0,1920,1080,'#1e1e1e');box(0,0,1920,38,'#323233');
@@ -716,13 +867,13 @@ function draw(s,t){
   box(0,38,56,1014,'#333');['❐','⌕','⑂','▷','⊞'].forEach((c,i)=>text(c,14,75+i*66,'#aaa','30px sans-serif'));
   const big=TS>1.05,CX=big?56:286,PWd=1060-CX,TWd=Math.round(158*(big?1.45:1)),FSZ=Math.round(17*TS),LH=Math.round(25*TS),rows=Math.floor(960/LH);
   if(!big){box(56,38,230,1014,'#252526');text('EXPLORER',72,64);text('⌄ PROJECT',72,112);
-    ['index.html','style.css'].forEach((n,i)=>{if((s.file==='html')===!i)box(60,132+i*32,222,30,'#37373d');text(n,86,147+i*32)})}
+    TABS.names.forEach((n,i)=>{if(TABS.files[i]===s.file)box(60,132+i*32,222,30,'#37373d');text(n,86,147+i*32)})}
   box(CX,38,PWd,42,'#252526');
-  ['index.html','style.css'].forEach((n,i)=>{const on=(s.file==='html')===!i,tx=CX+i*TWd;
+  TABS.names.forEach((n,i)=>{const on=TABS.files[i]===s.file,tx=CX+i*TWd;
     if(on){box(tx,38,TWd-2,42,'#1e1e1e');box(tx,38,TWd-2,2,'#007acc')}
     text(n,tx+14,60,on?'#fff':'#aaa')});
-  const all=(s.file==='html'?s.html:s.css).split('\n'),gx=CX+12,cx=gx+Math.round(FSZ*2.3),maxW=1050-cx,base=80+Math.round(LH*.62);
-  const Ls=all.map((l,i)=>layoutLine(l,s.file,i===s.line?s.sel:'',maxW));
+  const all=s.code.split('\n'),LG=langs(all,s.file),gx=CX+12,cx=gx+Math.round(FSZ*2.3),maxW=1050-cx,base=80+Math.round(LH*.62);
+  const Ls=all.map((l,i)=>layoutLine(l,LG[i],i===s.line?s.sel:'',maxW));
   let acc=0;const start=Ls.map(L=>{const a=acc;acc+=L.rows.length;return a});
   const cl=Math.max(0,Math.min(s.line,all.length-1)),curRow=(start[cl]||0)+(Ls[cl]?Ls[cl].endRow:0);
   const dtt=Math.min(.1,Math.max(0,t-LAST));LAST=t;
@@ -757,6 +908,7 @@ function aiLoad(){const p=$('aiProv').value;
 function aiCfg(){const p=$('aiProv').value;
   return{provider:p,key:$('aiKey').value.trim(),model:$('aiModel').value.trim()||PROVIDERS[p].model,baseUrl:$('aiBase').value.trim(),steps:+$('aiSteps').value}}
 (function(){
+  if(ls('layout'))$('layout').value=ls('layout');$('layout').addEventListener('change',()=>lset('layout',$('layout').value));
   const p=ls('aiProv');if(p&&PROVIDERS[p])$('aiProv').value=p;
   $('base').value=ls('base')||'';$('aiBase').value=ls('aiBase')||'';if(ls('aiSteps'))$('aiSteps').value=ls('aiSteps');
   aiLoad();
@@ -789,11 +941,16 @@ $('go').onclick=async()=>{
   try{const miss=await loadAssets($('src').value,{base:$('base').value,say});
     $('amsg').textContent=miss.length?`${miss.length} file(s) could not be loaded, for example ${miss.slice(0,2).join(' and ')}`:(ASSETS.size||PICKED.size?'Fonts, icons and images loaded.':'');
   }catch(e){say('Could not load fonts and images: '+e.message)}
-  const speed=+$('speed').value,parsed=parse($('src').value),steps=script(parsed,speed,+$('tweak').value,+$('mist').value);
+  const speed=+$('speed').value,parsed=parse($('src').value),layout=$('layout').value,steps=script(parsed,speed,+$('tweak').value,+$('mist').value,layout),hasJs=parsed.js.length>0;
+  TABS=layout==='emb'?{names:['index.html'],files:['html']}:{names:['index.html','style.css',...(hasJs?['script.js']:[])],files:['html','css',...(hasJs?['js']:[])]};
   const typed=steps.reduce((a,s)=>a+s.d,0);
   setSize(+$('tsz').value||1.6);
   resetMouse();POST=false;PS=0;const sd=measureScroll(steps.at(-1)),total=typed;
-  EX.plan=null;EX.on=false;
+  EX.plan=null;EX.on=false;EX.base=null;liveStop();$('aimsg').textContent='';
+  if(hasJs){say('Running your JavaScript…');   // the page's scripts run in a sandbox so the AI tester can see what they do
+    const r0=await liveStart($('src').value,parsed.js.join('\n'));
+    if(r0){EX.base={dom:r0.dom,hc:r0.hc,hs:r0.hs,bc:r0.bc,bs:r0.bs,dv:1};if((r0.errors||[]).length)$('aimsg').textContent='Your JavaScript reported: '+r0.errors.join(' · ')}
+    else say('Your JavaScript did not start in the sandbox. Recording without running it.')}
   if($('aiOn').checked){
     const cfg=aiCfg(),bad=aiProblem(cfg);
     if(bad)say(bad+' to use the AI explorer. Recording without it.');
@@ -801,11 +958,13 @@ $('go').onclick=async()=>{
       const r=await explore(steps.at(-1),cfg,say);
       if(r.plan.length){EX.plan=r.plan;EX.total=r.total;EX.on=true;sd.total=r.total}
       if(r.warn)say('The AI stopped early: '+r.warn);
+      const notes=r.report||[];$('aimsg').textContent=notes.length?'AI test notes: '+notes.join(' · '):(LIVE.on?'The AI tested your JavaScript and found nothing wrong.':'The AI explored the page.');
     }catch(e){EX.on=false;say('The AI explorer failed: '+e.message+'. Recording without it.')}
   }
+  liveStop();if(EX.base)EX.on=true;   // after typing, show the page as it looks once the JavaScript has run
   exStart();
   cv.width=+$('res').value;cv.height=cv.width*9/16;
-  $('go').disabled=true;$('save').disabled=true;$('stop').disabled=false;stopNow=false;img=null;domKey='';busy=false;SCR={html:0,css:0};LAST=0;window.VSVid&&VSVid.recording(true);$('pbar').style.width='0%';
+  $('go').disabled=true;$('save').disabled=true;$('stop').disabled=false;stopNow=false;img=null;domKey='';busy=false;SCR={html:0,css:0,js:0};LAST=0;window.VSVid&&VSVid.recording(true);$('pbar').style.width='0%';
   const out=ac.createMediaStreamDestination();await ac.resume();
   const silent=ac.createConstantSource();silent.offset.value=0;silent.connect(out);silent.start();
   const noise=ac.createBuffer(1,ac.sampleRate*.03,ac.sampleRate),n=noise.getChannelData(0);

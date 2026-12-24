@@ -16,3 +16,24 @@ Code Video Maker for Android. Paste HTML with a `<style>` block, pick typing spe
 - Every build is signed with the same key (`app/vsvid.keystore`), so each new APK installs over the last.
 - Built on GitHub Actions (`.github/workflows/build-apk.yml`); the APK is in the run's artifacts and the `build-N` release.
 - App icon: adaptive icon in `app/src/main/res` (background, foreground and a themed monochrome layer). Source SVG, 512/1024 PNGs and a preview sheet are in `branding/`.
+
+
+## HTML, CSS and JavaScript
+
+Paste a page with `<style>` and `<script>` blocks. In **Settings > Code layout** pick how it is typed:
+
+- **Embedded** (default): one `index.html`. The `<style>` block is typed first, then the page. As soon as a tag is written the cursor jumps up
+  into `<style>` and types the rules for that tag, then comes back for the next tag. Rules for the whole page (`*`, `body`, `:root`) are
+  typed right after `<body>`, hover and `::before` rules go with their tag, and an `@keyframes` follows the first rule that uses it. The
+  `<script>` is typed last, between `<script>` and `</script>`. The finished file is always your exact code, in your original rule order.
+- **Separate files**: `index.html` (with the `<link>` and `<script src>` lines), then the pointer clicks the `style.css` tab, then the
+  `script.js` tab.
+
+JavaScript is syntax coloured like the rest and gets the same human typos and fixes.
+
+### The AI tester understands your JavaScript
+
+Your scripts run in a sandboxed frame that cannot touch the app. The AI is given your JS source, then clicks buttons, types into inputs, hovers
+and scrolls for real, so handlers, counters, toggles and timers actually run and the video shows the result. After every action it is told
+whether the page changed. Bugs it finds (a button that does nothing, a wrong result, a JavaScript error) are listed under **AI test notes**.
+Without an AI key your JavaScript still runs and the page is shown after it has run. Canvas drawings are shown too.
