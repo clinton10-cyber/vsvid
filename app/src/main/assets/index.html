@@ -70,7 +70,7 @@ h1 { color: white; font-size: 34px; margin: 0 0 12px; }
   </div>
 </section>
 <section class="card"><h3>Fonts, icons and images</h3>
-  <p class="hint">The page links style.css and script.js, and the preview runs the JavaScript. When the data connection is on, CDN stylesheets and scripts are loaded into the page. Google Fonts, icon fonts and images are downloaded too. You can also pick your own font, icon and image files: they are used wherever your code mentions the same file name, and a font file also works by its name (Inter.woff2 gives font-family: Inter).</p>
+  <p class="hint">Links to Google Fonts, icon fonts (Font Awesome and the like), CDN stylesheets and images in your code are downloaded and shown in the preview. You can also pick your own font, icon and image files: they are used wherever your code mentions the same file name, and a font file also works by its name (Inter.woff2 gives font-family: Inter). Icon libraries that need JavaScript to draw their icons will not show, because the preview does not run scripts.</p>
   <div class="grid">
     <label>Your files <input id="assets" type="file" multiple accept="image/*,font/*,.woff,.woff2,.ttf,.otf,.svg,.ico"></label>
     <label>Web address for relative paths (optional) <input id="base" type="text" inputmode="url" autocomplete="off" placeholder="https://mysite.com/"></label>
@@ -79,6 +79,7 @@ h1 { color: white; font-size: 34px; margin: 0 0 12px; }
 </section>
 <section class="card"><h3>AI explorer</h3>
   <p class="hint">When the typing is finished, an AI takes over the pointer and tests your page: it scrolls through it, hovers and clicks the menu, buttons and other controls, and types into fields. It works from screenshots, so use a model that can see images. Pick the same providers as in ClinLauncher; keys are saved only on this device and sent only to the provider you choose.</p>
+  <label class="chk"><input type="checkbox" id="runjs" checked> Run the page’s JavaScript once the code is typed (needed for apps, games and 3D pages; turn off for code you do not trust)</label>
   <label class="chk"><input type="checkbox" id="aiOn"> Let the AI explore the finished page</label>
   <div class="grid">
     <label>Provider <select id="aiProv"><option value="anthropic">Anthropic</option><option value="openai">OpenAI</option><option value="gemini">Google Gemini</option><option value="openrouter">OpenRouter</option><option value="groq">Groq</option><option value="custom">Custom (OpenAI-compatible)</option></select></label>
@@ -102,7 +103,7 @@ h1 { color: white; font-size: 34px; margin: 0 0 12px; }
   <div id="cmsg">No file chosen yet.</div>
 </section>
 <section class="card preview"><canvas id="cv" width="1280" height="720"></canvas></section>
-<iframe id="fr" sandbox="allow-scripts allow-same-origin" style="position:fixed;left:-9999px;width:860px;height:932px" title="preview"></iframe>
+<iframe id="fr" sandbox="allow-same-origin" style="position:fixed;left:-9999px;width:860px;height:932px" title="preview"></iframe>
 <script>
 const $=id=>document.getElementById(id), cv=$('cv'), g=cv.getContext('2d');
 const rnd=(a,b)=>a+Math.random()*(b-a);
@@ -134,7 +135,15 @@ function format(rule,pad=''){
 function parse(text){
   const doc=new DOMParser().parseFromString(text,'text/html');
   const css=[...doc.querySelectorAll('style')].map(s=>s.textContent).join('\n').replace(/\/\*[\s\S]*?\*\//g,'');
-  const js=[...doc.querySelectorAll('script')].map(s=>s.textContent||'').filter(t=>t.trim()).join('\n\n');
+  const tag=e=>'  '+e.outerHTML.replace(/\n\s*/g,' '),scripts=[...doc.querySelectorAll('script')];
+  const inline=scripts.filter(e=>!e.src&&!/json|importmap/i.test(e.type)&&e.textContent.trim());
+  const js=inline.map(e=>e.textContent.replace(/^\s*\n|\s+$/g,'')).join('\n\n'),module=inline.some(e=>e.type==='module');
+  const title=doc.querySelector('title');
+  const head=['  <meta charset="UTF-8">','  <meta name="viewport" content="width=device-width, initial-scale=1">',...(title?[tag(title)]:[]),
+    ...[...doc.querySelectorAll('link')].filter(e=>!/^(\.\/)?style\.css$/.test(e.getAttribute('href')||'')).map(tag)];
+  if(css.trim())head.push('  <link rel="stylesheet" href="style.css">');
+  for(const e of scripts)if(/importmap/i.test(e.type))head.push('  <script type="importmap">',...e.textContent.trim().split('\n').map(l=>'    '+l.trim()),'  <\/script>');
+  const cdn=scripts.filter(e=>e.getAttribute('src')&&!/^(\.\/)?script\.js$/.test(e.getAttribute('src'))).map(tag);
   doc.querySelectorAll('style,script,link,meta,title').forEach(e=>e.remove());
   const rules=splitTop(css).map((r,i)=>({i,text:format(r),sel:r.split('{')[0].trim(),done:false}));
   const lines=[];
@@ -145,24 +154,26 @@ function parse(text){
     if(n.localName==='svg'||![...n.children].length)lines.push({s:pad+full.replace(/\n\s*/g,' '),el:n});
     else{lines.push({s:pad+open,el:n});walk(n,pad+'  ');lines.push({s:pad+'</'+n.localName+'>'})}
   }})(doc.body,'  ');
+  for(const t of cdn)lines.push({s:t});
+  if(js)lines.push({s:'  <script src="script.js"'+(module?' type="module"':'')+'><\/script>'});
   const attrs=[...doc.body.attributes].map(a=>` ${a.name}="${a.value.replace(/"/g,'&quot;')}"`).join('');
-  return {rules,lines,doc,open:'<body'+attrs+'>',js};
+  return {rules,lines,doc,head,js,open:'<body'+attrs+'>'};
 }
 
 /* ---------- build the typing script ---------- */
-function script({rules,lines,open,js},speed,tweak,mist=0){
+function script({rules,lines,open,head=[],js=''},speed,tweak,mist=0){
   /* Steps no longer hold a copy of the whole page each: a step keeps a few indexes and builds its html/css on demand,
      so a long page costs kilobytes instead of gigabytes. */
-  const steps=[],html=[],hfix=[],cfin=[],css=new Map();let lastPut=null,ov=null,pend=null,jsBuilt='',jsRun='';
-  const cache={s:null,h:'',c:''};
+  const steps=[],html=[],hfix=[],cfin=[],css=new Map();let lastPut=null,ov=null,pend=null;
+  const cache={s:null,h:'',c:'',j:''},jsl=[];
   function mk(file,line,d,key){
-    const hn=html.length-1,ht=html[hn],hc=hfix.length,cc=cfin.length,lp=lastPut,o=ov,jn=jsBuilt,jr=jsRun,s={d,file,line,key};
+    const hn=html.length-1,ht=html[hn],hc=hfix.length,cc=cfin.length,lp=lastPut,o=ov,s={d,file,line,key,hasJs:!!js},jn=jsl.length-1,jt=jsl[jn];
     const build=()=>{if(cache.s===s)return;
       const els=html.slice(0,hn);for(let k=0;k<hc;k++)els[hfix[k][0]]=hfix[k][1];
       if(o&&o.file==='html')els[o.i]=o.t;els.push(ht);
       const m=new Map();for(let k=0;k<cc;k++)m.set(cfin[k][0],cfin[k][1]);if(lp)m.set(lp.i,lp.t);if(o&&o.file==='css')m.set(o.i,o.t);
-      cache.s=s;cache.h=els.join('\n');cache.c=[...m.keys()].sort((x,y)=>x-y).map(k=>m.get(k)).join('\n')};
-    Object.defineProperties(s,{html:{get(){build();return cache.h},enumerable:true},css:{get(){build();return cache.c},enumerable:true},js:{get(){return jn},enumerable:true},jsLive:{get(){return jr},enumerable:true}});
+      cache.s=s;cache.j=jn<0?'':jsl.slice(0,jn).concat([jt]).join('\n');cache.h=els.join('\n');cache.c=[...m.keys()].sort((x,y)=>x-y).map(k=>m.get(k)).join('\n')};
+    Object.defineProperties(s,{html:{get(){build();return cache.h},enumerable:true},css:{get(){build();return cache.c},enumerable:true},js:{get(){build();return cache.j},enumerable:true}});
     return s;
   }
   const snap=(file,line,d,key)=>{const s=mk(file,line,d,key);steps.push(s);return s};
@@ -249,26 +260,18 @@ function script({rules,lines,open,js},speed,tweak,mist=0){
     if(pend&&pend.file==='css'&&pend.i===r.i&&pend.wrong===undefined){pend.wrong=base;pend.fixed=r.text}
     for(const a of rules)if(a.sel.startsWith('@keyframes')&&r.text.includes(a.sel.split(/\s+/)[1]))typeRule(a);
   }
-  typeHtml('<!DOCTYPE html>\n<html>\n<head>\n');
-  typeHtml('  <meta charset="utf-8">\n');
-  typeHtml('  <link rel="stylesheet" href="style.css">\n');
-  typeHtml('  <script src="script.js"><\/script>\n');
-  typeHtml('</head>\n');
-  typeHtml(open);
+  typeHtml('<!DOCTYPE html>\n<html>\n');typeHtml('<head>');for(const l of head)typeHtml(l);typeHtml('</head>');typeHtml(open);
   for(const l of lines){typeHtml(l.s,true);if(pend&&pend.file==='html'&&++pend.since>pend.gap)fixNow()}   // the whole HTML first...
   if(pend&&pend.file==='html')fixNow();
   typeHtml('</body>\n</html>');
   snap('html',steps.at(-1).line,1.4,false);steps.at(-1).tab='css';   // pause while the pointer goes to the CSS tab and clicks it
-  if(CSS_NOTE){type('css',CSS_NOTE,v=>{lastPut={i:-1,t:v};css.set(-1,v);return v.split('\n').length-1});cfin.push([-1,CSS_NOTE]);lastPut=null}
   rules.forEach(r=>{typeRule(r);if(pend&&pend.file==='css'&&pend.wrong!==undefined&&++pend.since>pend.gap)fixNow()});   // ...then all the CSS
   if(pend&&pend.file==='css'&&pend.wrong!==undefined)fixNow();
-  if(!rules.length&&!CSS_NOTE){type('css','/* style.css */\n',v=>{lastPut={i:0,t:v};css.set(0,v);return v.split('\n').length-1});cfin.push([0,'/* style.css */\n']);lastPut=null}
-  snap('css',steps.at(-1).line,1.2,false);steps.at(-1).tab='js';
-  const shown=(JS_EDIT||js||'').trim()||'// script.js';
-  if(shown.length>300){jsBuilt=shown;snap('js',shown.split('\n').length-1,.8,true)}
-  else for(let i=1;i<=shown.length;i++){while(i<shown.length&&/\s/.test(shown[i-1])&&/\s/.test(shown[i]))i++;jsBuilt=shown.slice(0,i);snap('js',jsBuilt.split('\n').length-1,rnd(.5,1.6)/speed,true)}
-  jsRun=RUN_JS||js||'';
-  snap('js',steps.at(-1).line,5,false);
+  if(js){                                                        // ...and then the JavaScript
+    snap('css',steps.at(-1).line,1.2,false);steps.at(-1).tab='js';
+    for(const l of js.split('\n')){const n=jsl.push('')-1;type('js',l,v=>{jsl[n]=v;return n},l.length>200)}
+  }
+  snap(steps.at(-1).file,steps.at(-1).line,5,false);
   return steps;
 }
 
@@ -290,7 +293,7 @@ async function net(url,o={}){
     return{status:r.status,mime:(r.headers.get('content-type')||'').split(';')[0].trim(),bytes:new Uint8Array(await r.arrayBuffer())}}
   finally{clearTimeout(to)}
 }
-const ASSETS=new Map(),PICKED=new Map(),MISS=[];let EXTRA_CSS='',PICKED_CSS='',BASE='',ABYTES=0,CDN_JS=[],CSS_NOTE='',RUN_JS='',JS_EDIT='';
+const ASSETS=new Map(),PICKED=new Map(),MISS=[];let EXTRA_CSS='',PICKED_CSS='',BASE='',ABYTES=0;
 const A_MAX=9e6;
 const EXT_MIME={woff2:'font/woff2',woff:'font/woff',ttf:'font/ttf',otf:'font/otf',svg:'image/svg+xml',png:'image/png',jpg:'image/jpeg',jpeg:'image/jpeg',gif:'image/gif',webp:'image/webp',avif:'image/avif',ico:'image/x-icon'};
 const URL_RE=/url\(\s*(['"]?)([^'")]+?)\1\s*\)/g;
@@ -334,27 +337,15 @@ async function inlineCss(css,base,depth=0){
 /* download everything the code mentions; returns the list of things that could not be loaded */
 async function loadAssets(raw,o={}){
   const say=o.say||(()=>{});
-  const canNet=navigator.onLine||(typeof VSVid!=='undefined'&&VSVid.http);
   for(const [k,v] of [...ASSETS])if(v==null)ASSETS.delete(k);
-  MISS.length=0;EXTRA_CSS='';CDN_JS=[];CSS_NOTE='';BASE=(o.base||'').trim();
-  if(!canNet)say('No data connection. CDN files were not loaded.');
+  MISS.length=0;EXTRA_CSS='';BASE=(o.base||'').trim();
   const doc=new DOMParser().parseFromString(raw,'text/html');
-  const sheets=[];
-  if(canNet){
-    for(const l of doc.querySelectorAll('link[rel~="stylesheet" i][href]')){const u=abs(l.getAttribute('href'));if(!u)continue;
-      say('Loading '+hostOf(u)+'…');const t=await getText(u);if(t==null){MISS.push(u);continue}sheets.push(u);EXTRA_CSS+='\n'+await inlineCss(t,u)}
-    const userCss=[...doc.querySelectorAll('style')].map(s=>s.textContent).join('\n');
-    for(const m of userCss.matchAll(IMP_RE)){const u=abs(m[2]||m[4]);if(!u)continue;say('Loading '+hostOf(u)+'…');
-      const t=await getText(u);if(t!=null){sheets.push(u);EXTRA_CSS+='\n'+await inlineCss(t,u)}else MISS.push(u)}
-    for(const s of doc.querySelectorAll('script[src]')){const u=abs(s.getAttribute('src'));if(!u)continue;
-      say('Loading '+hostOf(u)+'…');const t=await getText(u);if(t==null)MISS.push(u);else CDN_JS.push({u,t})}
-  }else{
-    for(const l of doc.querySelectorAll('link[rel~="stylesheet" i][href],script[src]')){const u=abs(l.getAttribute('href')||l.getAttribute('src'));if(u)MISS.push(u+' (no data connection)')}
-  }
-  if(sheets.length)CSS_NOTE='/* Loaded from the CDN while the data connection was on:\n'+sheets.map(u=>'   '+u).join('\n')+' */\n';
-  else if(!canNet&&doc.querySelector('link[rel~="stylesheet" i][href]'))CSS_NOTE='/* No data connection, so the CDN stylesheet was not loaded. */\n';
+  for(const l of doc.querySelectorAll('link[rel~="stylesheet" i][href]')){const u=abs(l.getAttribute('href'));if(!u)continue;
+    say('Loading '+hostOf(u)+'…');const t=await getText(u);if(t==null){MISS.push(u);continue}EXTRA_CSS+='\n'+await inlineCss(t,u)}
   const userCss=[...doc.querySelectorAll('style')].map(s=>s.textContent).join('\n');
-  const urls=new Set(),add=v=>{if(!canNet)return;const a=abs(v);if(a)urls.add(a)};
+  for(const m of userCss.matchAll(IMP_RE)){const u=abs(m[2]||m[4]);if(!u)continue;say('Loading '+hostOf(u)+'…');
+    const t=await getText(u);if(t!=null)EXTRA_CSS+='\n'+await inlineCss(t,u);else MISS.push(u)}
+  const urls=new Set(),add=v=>{const a=abs(v);if(a)urls.add(a)};
   for(const m of userCss.matchAll(URL_RE))add(m[2]);
   for(const el of doc.querySelectorAll('img[src],input[src],image,picture source,video[poster],[srcset],[style*="url("],[data-src]')){
     for(const a of ['src','poster','data-src'])if(el.hasAttribute(a)&&!/^(video|audio)$/.test(el.parentElement&&el.parentElement.localName))add(el.getAttribute(a));
@@ -363,10 +354,6 @@ async function loadAssets(raw,o={}){
   const list=[...urls];let n=0;
   await pool(list,async u=>{say(`Loading images and fonts ${++n} of ${list.length}…`);await fetchAsset(u)});
   EXTRA_CSS+='\n'+PICKED_CSS;
-  const inline=[...doc.querySelectorAll('script')].map(s=>s.textContent||'').filter(t=>t.trim()).join('\n\n');
-  const remote=CDN_JS.map(s=>'/* '+s.u+' */\n'+s.t).join('\n\n');
-  RUN_JS=[inline,remote].filter(t=>t.trim()).join('\n\n');
-  JS_EDIT=RUN_JS.length>7000?RUN_JS.slice(0,800).replace(/\s+$/,'')+'\n\n/* The rest is loaded into script.js and runs in the preview ('+Math.max(1,Math.round(RUN_JS.length/1024))+' KB). */':RUN_JS;
   return MISS.slice();
 }
 /* files picked by hand: used whenever the code mentions the same file name, and fonts also work by their name */
@@ -391,6 +378,7 @@ function rewriteCss(css){
   return css.replace(/\u0001/g,'hover');
 }
 function rewriteDoc(p){
+  p.querySelectorAll('script,link[rel="stylesheet"]').forEach(e=>e.remove());
   for(const el of p.querySelectorAll('[src],[poster],[data-src],[srcset],[style*="url("]')){
     for(const a of ['src','poster','data-src']){const v=el.getAttribute(a);if(v){const d=lookup(v);if(d)el.setAttribute(a,d)}}
     const ss=el.getAttribute('srcset');
@@ -403,18 +391,15 @@ function rewriteDoc(p){
 let img=null,busy=false,anim=[],domKey='',lastSc=-1,PS=0,POST=false,maxScroll=0;
 function loadDoc(s){
   const d=$('fr').contentDocument,p=new DOMParser().parseFromString(s.html.replace(/<[^>]*$/,''),'text/html');
-  p.querySelectorAll('script,link[href="style.css"]').forEach(n=>n.remove());
   const st=p.createElement('style');st.textContent=rewriteCss(EXTRA_CSS+'\n'+s.css)+(EX.on?'\n*{transition:none!important}':'');p.head.append(st);
   rewriteDoc(p);
   d.replaceChild(d.importNode(p.documentElement,true),d.documentElement);
-  const code=(s.jsLive||'').trim();
-  if(code){const sc=d.createElement('script');sc.textContent=code;(d.body||d.documentElement).appendChild(sc)}
   if(EX.on)applyEx(d);
   return d;
 }
 function renderPreview(s,t){
   if(busy)return;
-  const d=$('fr').contentDocument, live=s.jsLive?'1':'0', key=s.html+'\u0000'+s.css+'\u0000'+live+'\u0000'+EX.key, moving=/animation/.test(s.css)||live==='1', sc=Math.round(PS);
+  const d=$('fr').contentDocument, key=s.html+'\u0000'+s.css+'\u0000'+EX.key, moving=/animation/.test(s.css), sc=Math.round(PS);
   if(key===domKey&&!moving&&sc===lastSc)return;
   if(key!==domKey){
     domKey=key;loadDoc(s);
@@ -554,7 +539,7 @@ function parseAction(t){
 }
 function normAction(o){
   const a=String(o.action||'').toLowerCase(),n=v=>v==null||v===''?undefined:Math.round(+v);
-  return{action:['hover','click','scroll','type','finish'].includes(a)?a:'scroll',id:n(o.id),scroll_to:n(o.scroll_to),text:o.text==null?undefined:String(o.text),note:o.note};
+  return{action:['hover','click','scroll','type','finish','tap','drag','key','wait'].includes(a)?a:'scroll',x:n(o.x),y:n(o.y),x2:n(o.x2),y2:n(o.y2),key:o.key,id:n(o.id),scroll_to:n(o.scroll_to),text:o.text==null?undefined:String(o.text),note:o.note};
 }
 async function aiCall(c,img,info,sys){
   const bad=aiProblem(c);if(bad)throw new Error(bad);
@@ -603,9 +588,7 @@ async function exploreLoop(c){
   return{plan,total:plan.length?T+1.2:0,warn};
 }
 function previewSvgText(d){
-  const clone=d.documentElement.cloneNode(true);
-  clone.querySelectorAll('script').forEach(n=>n.remove());
-  const xml=new XMLSerializer().serializeToString(clone);
+  const xml=new XMLSerializer().serializeToString(d.documentElement);
   return `<svg xmlns="http://www.w3.org/2000/svg" width="860" height="932"><foreignObject width="100%" height="100%">${xml}</foreignObject></svg>`;
 }
 async function shotB64(d,py){
@@ -640,6 +623,177 @@ function exStep(u,t){
   if(EX.sc){const k=Math.min(1,(u-EX.sc.t0)/EX.sc.dur);PS=EX.sc.from+(EX.sc.to-EX.sc.from)*(k*k*(3-2*k));if(k>=1){PS=EX.sc.to;EX.sc=null}}
 }
 
+/* ---------- live pages: apps that are built by JavaScript (WebGL, canvas, modules) ----------
+   The page runs for real in a sandboxed frame. A small helper inside it sends back pictures of its canvases and its
+   HTML, and receives the pointer and keyboard events. The sandbox has no access to this app's page or saved keys. */
+function liveAgent(){
+  try{Object.defineProperty(window,'devicePixelRatio',{get:()=>1})}catch(e){}
+  try{Object.defineProperty(window,'VSVid',{value:undefined})}catch(e){}
+  const gc=HTMLCanvasElement.prototype.getContext;
+  HTMLCanvasElement.prototype.getContext=function(t,a){if(/webgl/.test(t))a=Object.assign({},a,{preserveDrawingBuffer:true});return gc.call(this,t,a)};
+  for(const n of ['setPointerCapture','releasePointerCapture']){const f=Element.prototype[n];Element.prototype[n]=function(i){try{f.call(this,i)}catch(e){}}}
+  window.alert=window.confirm=window.prompt=()=>{};
+  const errors=[],note=m=>{if(errors.length<5)errors.push(String(m).slice(0,160))};
+  addEventListener('error',e=>note(e.message||('Could not load '+((e.target&&(e.target.src||e.target.href))||'a file'))),true);
+  addEventListener('unhandledrejection',e=>note(e.reason));
+  const ce=console.error;console.error=(...a)=>{note(a.join(' '));ce.apply(console,a)};
+  let down=null;
+  const at=(x,y)=>document.elementFromPoint(x,y)||document.body;
+  function ev(type,x,y,el){const C=type.startsWith('pointer')?PointerEvent:MouseEvent;
+    el.dispatchEvent(new C(type,{bubbles:true,cancelable:true,composed:true,view:window,clientX:x,clientY:y,screenX:x,screenY:y,button:0,buttons:down&&!/up|click/.test(type)?1:0,pointerId:1,pointerType:'mouse',isPrimary:true}))}
+  function pointer(t,x,y){
+    if(t==='down'){const el=at(x,y);down={x,y,el,moved:false};ev('pointermove',x,y,el);ev('pointerdown',x,y,el);ev('mousedown',x,y,el);if(el.focus)el.focus({preventScroll:true})}
+    else if(t==='move'){const el=down?down.el:at(x,y);if(down&&Math.hypot(x-down.x,y-down.y)>8)down.moved=true;ev('pointermove',x,y,el);ev('mousemove',x,y,el);if(!down){ev('pointerover',x,y,el);ev('mouseover',x,y,el)}}
+    else if(down){const d=down,el=d.el;down=null;ev('pointerup',x,y,el);ev('mouseup',x,y,el);if(!d.moved)ev('click',x,y,el)}
+  }
+  const field=()=>{const a=document.activeElement;return a&&/^(INPUT|TEXTAREA)$/.test(a.tagName)?a:document.querySelector('input:not([type=hidden]):not([type=checkbox]):not([type=radio]),textarea')};
+  function typeText(v){const f=field();if(!f)return;f.value=v;f.dispatchEvent(new Event('input',{bubbles:true}));f.dispatchEvent(new Event('change',{bubbles:true}))}
+  function key(k){const el=document.activeElement||document.body;for(const t of ['keydown','keyup'])el.dispatchEvent(new KeyboardEvent(t,{key:k,code:k.length===1?'Key'+k.toUpperCase():k,bubbles:true,cancelable:true}))}
+  /* what can be clicked? buttons and links, plus places on a canvas where the page itself shows a hand cursor */
+  function spots(){
+    const out=[];
+    document.querySelectorAll('a,button,input,select,textarea,label,summary,[onclick],[role=button]').forEach(e=>{const r=e.getBoundingClientRect(),s=getComputedStyle(e);
+      if(r.width>8&&r.height>8&&s.opacity!=='0'&&s.visibility!=='hidden'&&r.bottom>0&&r.top<innerHeight)out.push({x:Math.round(r.left+r.width/2),y:Math.round(r.top+r.height/2),text:(e.getAttribute('aria-label')||e.textContent||e.getAttribute('placeholder')||e.tagName).trim().slice(0,30)})});
+    const groups=[];
+    for(const c of document.querySelectorAll('canvas')){const r=c.getBoundingClientRect();
+      for(let y=Math.max(12,r.top+12);y<Math.min(innerHeight,r.bottom);y+=24)for(let x=Math.max(12,r.left+12);x<Math.min(innerWidth,r.right);x+=24){
+        if(at(x,y)!==c)continue;ev('pointermove',x,y,c);if(getComputedStyle(c).cursor!=='pointer')continue;
+        const g=groups.find(g=>g.pts.some(p=>Math.abs(p[0]-x)<=24&&Math.abs(p[1]-y)<=24));g?g.pts.push([x,y]):groups.push({pts:[[x,y]]})}}
+    for(const g of groups){const m=[0,1].map(i=>g.pts.reduce((a,p)=>a+p[i],0)/g.pts.length);out.push({x:Math.round(m[0]),y:Math.round(m[1]),text:'clickable area on the canvas'})}
+    return out.slice(0,40);
+  }
+  async function snap(){
+    const layers=[];
+    for(const c of document.querySelectorAll('canvas')){const r=c.getBoundingClientRect();if(!c.width||!c.height||r.width<2||r.height<2)continue;
+      try{layers.push({bmp:await createImageBitmap(c),x:r.left,y:r.top,w:r.width,h:r.height})}catch(e){note('A canvas could not be copied: '+e.message)}}
+    const bodyBg=document.body?getComputedStyle(document.body).backgroundColor:'',htmlBg=getComputedStyle(document.documentElement).backgroundColor;
+    const clear=c=>!c||c==='transparent'||/, 0\)$/.test(c);
+    const bg=!clear(bodyBg)?bodyBg:!clear(htmlBg)?htmlBg:'#fff';
+    const copy=document.documentElement.cloneNode(true);
+    const live=document.querySelectorAll('input,textarea'),dead=copy.querySelectorAll('input,textarea');
+    live.forEach((e,i)=>{const d=dead[i];if(!d)return;d.setAttribute('value',e.value);if(e.tagName==='TEXTAREA')d.textContent=e.value;e.checked?d.setAttribute('checked',''):d.removeAttribute('checked')});
+    copy.querySelectorAll('script,noscript').forEach(e=>e.remove());
+    copy.querySelectorAll('canvas').forEach(e=>e.style.visibility='hidden');
+    const st=document.createElement('style');st.textContent='*{animation-play-state:paused!important;animation-delay:-60s!important;transition:none!important}'+(layers.length?'html,body{background:transparent!important}':'')+(scrollY?'body{transform:translateY('+(-scrollY)+'px)}':'');
+    (copy.querySelector('head')||copy).appendChild(st);
+    return{layers,bg,xml:new XMLSerializer().serializeToString(copy),errors:errors.slice(),scrollY:Math.round(scrollY),pageH:document.documentElement.scrollHeight};
+  }
+  addEventListener('message',async e=>{
+    if(e.source!==parent)return;const m=e.data||{};let out={},send=[];
+    try{
+      if(m.k==='snap'){out=await snap();send=out.layers.map(l=>l.bmp)}
+      else if(m.k==='spots')out={spots:spots(),errors:errors.slice()};
+      else if(m.k==='pointer')pointer(m.t,m.x,m.y);
+      else if(m.k==='text')typeText(m.text);
+      else if(m.k==='key')key(m.key);
+      else if(m.k==='scroll')scrollTo(0,m.y);
+    }catch(err){note(err.message)}
+    out.id=m.id;parent.postMessage(out,'*',send);
+  });
+}
+const hasScripts=raw=>/<script\b(?![^>]*type=["']?(application\/(ld\+)?json|importmap))[^>]*>/i.test(raw);
+/* the helper goes in first, before any of the page's own scripts */
+function liveSource(raw){
+  const tag='<script>('+liveAgent.toString()+')()<\/script>';
+  return /<head[^>]*>/i.test(raw)?raw.replace(/<head[^>]*>/i,m=>m+tag):tag+raw;
+}
+const LIVE={on:false,frame:null,seq:0,wait:new Map(),cv:null,xml:'',dom:null,busy:false,errors:[],plan:null,i:0,drag:null};
+const sleep=ms=>new Promise(r=>setTimeout(r,ms));
+addEventListener('message',e=>{if(!LIVE.frame||e.source!==LIVE.frame.contentWindow)return;const r=LIVE.wait.get(e.data&&e.data.id);if(r){LIVE.wait.delete(e.data.id);r(e.data)}});
+function liveAsk(msg,ms=6000){
+  return new Promise((ok,no)=>{const id=++LIVE.seq,to=setTimeout(()=>{LIVE.wait.delete(id);no(new Error('The page stopped answering'))},ms);
+    LIVE.wait.set(id,d=>{clearTimeout(to);ok(d)});LIVE.frame.contentWindow.postMessage({...msg,id},'*')});
+}
+function liveStop(){if(LIVE.frame)LIVE.frame.remove();LIVE.frame=null;LIVE.wait.clear();LIVE.busy=false;LIVE.drag=null}
+async function liveLoad(raw){
+  liveStop();LIVE.xml='';LIVE.dom=null;LIVE.errors=[];
+  const f=document.createElement('iframe');f.setAttribute('sandbox','allow-scripts');
+  // it has to stay inside the screen, or the browser stops its animations; it is all but invisible behind the app
+  f.style.cssText='position:fixed;left:0;top:0;width:860px;height:932px;border:0;opacity:0.01;pointer-events:none;z-index:-1';
+  const loaded=new Promise(r=>{f.onload=r;setTimeout(r,15000)});
+  f.srcdoc=liveSource(raw);document.body.appendChild(f);LIVE.frame=f;
+  await loaded;await sleep(2500);       // fonts, models and intro animations
+}
+/* the page as one picture: background, canvases, then the HTML on top */
+async function liveImage(){
+  const s=await liveAsk({k:'snap'});LIVE.errors=s.errors;
+  if(!LIVE.cv){LIVE.cv=document.createElement('canvas');LIVE.cv.width=860;LIVE.cv.height=932}
+  if(s.xml!==LIVE.xml){
+    const im=new Image(),ok=await new Promise(r=>{im.onload=()=>r(true);im.onerror=()=>r(false);im.src='data:image/svg+xml;charset=utf-8,'+encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" width="860" height="932"><foreignObject width="100%" height="100%">${s.xml}</foreignObject></svg>`)});
+    LIVE.xml=s.xml;LIVE.dom=ok?im:null;
+  }
+  const x=LIVE.cv.getContext('2d');x.fillStyle=s.bg;x.fillRect(0,0,860,932);
+  for(const l of s.layers){x.drawImage(l.bmp,l.x,l.y,l.w,l.h);l.bmp.close&&l.bmp.close()}
+  if(LIVE.dom)x.drawImage(LIVE.dom,0,0,860,932);
+  return LIVE.cv;
+}
+const LIVE_SYS='You are testing a running web app shown in a screenshot that is 860 by 932 pixels. Explore it like a curious user: find the main button, open what it opens, try tabs, type into fields, submit, go back, and drag to rotate or swipe if it looks like a 3D scene or a game. Do one action at a time and do not repeat yourself. Reply with ONLY one JSON object: {"action":"tap","x":430,"y":400,"note":"..."} . action is "tap" (x,y), "drag" (x,y,x2,y2), "type" (text; tap the field first), "key" (key, for example "Enter" or "ArrowUp"), "scroll" (scroll_to), "wait" or "finish". Coordinates are pixels in the screenshot. A list of places that look clickable is given; prefer those for tap.';
+/* plays one action into the plan and, at the same moments, into the running page. Times match, so the recording repeats it. */
+function liveEvents(a,T){
+  const c=(v,m)=>Math.max(1,Math.min(m,Math.round(Number.isFinite(+v)?+v:m/2))),x=c(a.x,859),y=c(a.y,931),ev=[];
+  if(a.action==='tap'){ev.push({t:T,type:'move',x,y,dur:.8},{t:T+.9,type:'down',x,y},{t:T+1,type:'up',x,y});T+=4.1}
+  else if(a.action==='drag'){const x2=c(a.x2,859),y2=c(a.y2,931);ev.push({t:T,type:'move',x,y,dur:.7},{t:T+.8,type:'down',x,y},{t:T+.8,type:'drag',x,y,x2,y2,dur:1.4},{t:T+2.25,type:'up',x:x2,y:y2});T+=3.3}
+  else if(a.action==='type'){const s=String(a.text||'hello').slice(0,22);for(let k=1;k<=s.length;k++){ev.push({t:T,type:'text',text:s.slice(0,k)});T+=.13}T+=1.2}
+  else if(a.action==='key'){ev.push({t:T,type:'key',key:String(a.key||'Enter').slice(0,20)});T+=1.6}
+  else if(a.action==='scroll'){ev.push({t:T,type:'scroll',y:Math.max(0,Math.round(+a.scroll_to||0))});T+=1.6}
+  else T+=2;
+  return{ev,end:T};
+}
+function liveSend(e){
+  if(e.type==='down'||e.type==='up')return liveAsk({k:'pointer',t:e.type,x:e.x,y:e.y});
+  if(e.type==='text')return liveAsk({k:'text',text:e.text});
+  if(e.type==='key')return liveAsk({k:'key',key:e.key});
+  if(e.type==='scroll')return liveAsk({k:'scroll',y:e.y});
+  return Promise.resolve();
+}
+async function liveRun(ev,len){
+  const t0=performance.now();
+  for(const e of ev){
+    const wait=e.t*1000-(performance.now()-t0);if(wait>0)await sleep(wait);
+    if(e.type==='drag'){for(let k=1;k<=20;k++){await liveAsk({k:'pointer',t:'move',x:e.x+(e.x2-e.x)*k/20,y:e.y+(e.y2-e.y)*k/20});await sleep(e.dur*50)}}
+    else if(e.type==='move')await liveAsk({k:'pointer',t:'move',x:e.x,y:e.y});
+    else await liveSend(e);
+  }
+  const rest=len*1000-(performance.now()-t0);if(rest>0)await sleep(rest);
+}
+/* plan the tour: with an AI, or without one by trying what looks clickable */
+async function liveTour(cfg,say){
+  const plan=[],hist=[];let T=1,warn='';const tried=[];
+  const steps=cfg?cfg.steps:5;
+  for(let n=0;n<steps;n++){
+    say(cfg?`AI is testing the running page… step ${n+1} of ${steps}`:`Looking around the running page… ${n+1} of ${steps}`);
+    const sp=(await liveAsk({k:'spots'},15000)).spots;
+    let a=null;
+    if(cfg){
+      try{
+        const pic=(await liveImage()).toDataURL('image/jpeg',.75).split(',')[1];
+        const info=`Step ${n+1} of ${steps}. Places that look clickable (x,y text):\n`+(sp.map(s=>`${s.x},${s.y} ${s.text}`).join('\n')||'none found')+'\nDone so far: '+(hist.join('; ')||'nothing yet')+'.';
+        a=parseAction(await aiCall(cfg,pic,info,LIVE_SYS));
+      }catch(e){warn=e.message;cfg=null}
+    }
+    if(a&&a.action==='finish')break;
+    if(!a){const s=sp.find(s=>!tried.some(p=>Math.hypot(p.x-s.x,p.y-s.y)<30));
+      if(s&&n%3!==0){tried.push(s);a={action:'tap',x:s.x,y:s.y}}else a={action:'drag',x:640,y:300+n*20,x2:240,y2:360}}
+    const step=liveEvents(a,0);
+    await liveRun(step.ev,step.end);
+    for(const e of step.ev)plan.push({...e,t:e.t+T});
+    T+=step.end;hist.push(a.action+(a.x!=null?` at ${a.x},${a.y}`:'')+(a.text?` "${a.text}"`:''));
+  }
+  return{plan,total:T+1,warn};
+}
+/* playback while recording */
+function liveStep(u,t){
+  const P=LIVE.plan;
+  while(LIVE.i<P.length&&u>=P[LIVE.i].t){
+    const e=P[LIVE.i++];
+    if(e.type==='move'){mvTo(1060+e.x,120+e.y,t,e.dur);liveAsk({k:'pointer',t:'move',x:e.x,y:e.y}).catch(()=>{})}
+    else if(e.type==='drag'){LIVE.drag={...e,t0:u};mvTo(1060+e.x2,120+e.y2,t,e.dur)}
+    else{if(e.type==='down')ripple(M.x,M.y,t);if(e.type==='up')LIVE.drag=null;liveSend(e).catch(()=>{})}
+  }
+  const d=LIVE.drag;
+  if(d){const k=Math.min(1,(u-d.t0)/d.dur);liveAsk({k:'pointer',t:'move',x:d.x+(d.x2-d.x)*k,y:d.y+(d.y2-d.y)*k}).catch(()=>{})}
+}
+
 /* ---------- the pointer: wanders, selects text, clicks tabs ---------- */
 const M={x:1500,y:700,fx:1500,fy:700,tx:1500,ty:700,cx:1500,cy:700,t0:0,d:.01,init:0,next:0,job:null,hl:null,down:false,rip:[],tabT:0,tabClicked:0,selKey:'',clickAt:0,post:0,file:''};
 function mvTo(x,y,t,dur){y=Math.min(y,1030);M.fx=M.x;M.fy=M.y;M.tx=x;M.ty=y;M.t0=t;M.d=dur;const dx=x-M.x,dy=y-M.y,len=Math.hypot(dx,dy)||1,off=(Math.random()-.5)*.3*len;M.cx=(M.fx+x)/2-dy/len*off;M.cy=(M.fy+y)/2+dx/len*off}
@@ -652,13 +806,12 @@ function mouse(s,t,E){
   if(!M.init){M.init=1;M.next=t+2}
   if(M.file!==s.file){M.file=s.file;M.job=null;M.hl=null;M.down=false}
   let drag=false;
-  if(s.tab){                                                         // go to the CSS or JavaScript tab and click it
-    const idx=s.tab==='js'?2:1;
-    if(!M.tabT){M.tabT=t;M.job=null;M.hl=null;mvTo(E.CX+E.TWd*(idx+.5),59,t,.7)}
+  if(s.tab){                                                         // go to the CSS tab and click it
+    if(!M.tabT){M.tabT=t;M.job=null;M.hl=null;mvTo(E.CX+E.TWd*(s.tab==='js'?2.5:1.5),59,t,.7)}
     if(!M.tabClicked&&t-M.tabT>.9){M.tabClicked=1;ripple(M.x,M.y,t)}
   }else{M.tabT=0;M.tabClicked=0}
   if(s.tab){}
-  else if(POST&&EX.plan){}                                                 // the AI explorer moves the pointer (exStep)
+  else if(POST&&(EX.plan||LIVE.on)){}                                                 // the AI explorer moves the pointer (exStep)
   else if(POST){                                                     // typing is done: rest over the preview while it scrolls
     if(!M.post){M.post=1;M.job=null;M.hl=null;M.down=false;mvTo(1480,560,t,1);M.next=t+2}
     else if(t>M.next){mvTo(1250+Math.random()*450,300+Math.random()*500,t,1+Math.random()*.7);M.next=t+1.8+Math.random()*1.4}
@@ -715,14 +868,18 @@ let TS=1.6,MONO='27px Consolas,Menlo,"Droid Sans Mono",monospace',UI='20px sans-
 const setSize=k=>{TS=k;MONO=Math.round(17*k)+'px Consolas,Menlo,"Droid Sans Mono",monospace';UI=Math.round(17*Math.min(k,1.25))+'px sans-serif'};
 function box(x,y,w,h,c){g.fillStyle=c;g.fillRect(x,y,w,h)}
 function text(s,x,y,c='#ddd',f=UI){g.fillStyle=c;g.font=f;g.fillText(s,x,y);return x+g.measureText(s).width}
+const FNAME={html:'index.html',css:'style.css',js:'script.js'},FILES=s=>s.hasJs?['html','css','js']:['html','css'];
 function toks(line,file){const out=[];
+  if(file==='js'){
+    const re=/(\/\/.*$|\/\*.*?(?:\*\/|$)|^\s*\*.*$)|("(?:\\.|[^"\\])*"?|'(?:\\.|[^'\\])*'?|`(?:\\.|[^`\\])*`?)|\b(const|let|var|function|return|if|else|for|while|of|in|new|class|import|export|from|async|await|try|catch|throw|this|null|true|false|switch|case|break|continue)\b|(\b\d+(?:\.\d+)?\b)|([A-Za-z_$][\w$]*(?=\())|([A-Za-z_$][\w$]*|\s+|.)/g;
+    for(const m of line.matchAll(re))out.push([m[0],m[1]?'#6a9955':m[2]?'#ce9178':m[3]?'#c586c0':m[4]?'#b5cea8':m[5]?'#dcdcaa':'#d4d4d4']);
+    return out;
+  }
   const re=file==='html'?/(<\/?!?[\w-]*|\/?>)|("[^"]*"?)|([\w-]+(?==))|([^<>"=\s]+|\s+|.)/g
-    :file==='js'?/(\/\/.*$)|("[^"]*"?|'[^']*'?|`[^`]*`?)|\b(const|let|var|function|return|if|else|for|while|new|class|import|from|export|async|await|document|window)\b|(-?\d*\.?\d+)|([A-Za-z_$][\w$]*(?=\())|([^\s]+|\s+)/g
     :/(^\s*[\w-]+(?=:\s))|(#[0-9a-fA-F]{3,8}\b|"[^"]*")|(-?\d*\.?\d+(?:px|%|em|rem|deg|s|vh|vw)?)|([\w-]+(?=\())|([\w-]+|\s+|.)/g;
   const sel=file==='css'&&/(\{|,)\s*$/.test(line);
   for(const m of line.matchAll(re)){
     const c=sel?'#d7ba7d':file==='html'?(m[1]?'#569cd6':m[2]?'#ce9178':m[3]?'#9cdcfe':'#d4d4d4')
-      :file==='js'?(m[1]?'#6a9955':m[2]?'#ce9178':m[3]?'#c586c0':m[4]?'#b5cea8':m[5]?'#dcdcaa':'#d4d4d4')
       :(m[1]?'#9cdcfe':m[2]?'#ce9178':m[3]?'#b5cea8':m[4]?'#dcdcaa':'#d4d4d4');
     out.push([m[0],c])}
   return out;
@@ -772,15 +929,14 @@ function draw(s,t){
   box(0,0,1920,1080,'#1e1e1e');box(0,0,1920,38,'#323233');
   text('File   Edit   Selection   View   Go   Run   Terminal   Help',20,19);text('project - Visual Studio Code',850,19);
   box(0,38,56,1014,'#333');['❐','⌕','⑂','▷','⊞'].forEach((c,i)=>text(c,14,75+i*66,'#aaa','30px sans-serif'));
-  const big=TS>1.05,CX=big?56:286,PWd=1060-CX,TWd=Math.min(Math.round(158*(big?1.45:1)),Math.floor((PWd-4)/3)),FSZ=Math.round(17*TS),LH=Math.round(25*TS),rows=Math.floor(960/LH);
-  const FILES=[['html','index.html'],['css','style.css'],['js','script.js']];
+  const big=TS>1.05,CX=big?56:286,PWd=1060-CX,TWd=Math.round(158*(big?1.45:1)),FSZ=Math.round(17*TS),LH=Math.round(25*TS),rows=Math.floor(960/LH);
   if(!big){box(56,38,230,1014,'#252526');text('EXPLORER',72,64);text('⌄ PROJECT',72,112);
-    FILES.forEach(([id,n],i)=>{if(s.file===id)box(60,132+i*32,222,30,'#37373d');text(n,86,147+i*32)})}
+    FILES(s).forEach((f,i)=>{const n=FNAME[f];if(s.file===f)box(60,132+i*32,222,30,'#37373d');text(n,86,147+i*32)})}
   box(CX,38,PWd,42,'#252526');
-  FILES.forEach(([id,n],i)=>{const on=s.file===id,tx=CX+i*TWd;
+  FILES(s).forEach((f,i)=>{const n=FNAME[f],on=s.file===f,tx=CX+i*TWd;
     if(on){box(tx,38,TWd-2,42,'#1e1e1e');box(tx,38,TWd-2,2,'#007acc')}
     text(n,tx+14,60,on?'#fff':'#aaa')});
-  const all=(s.file==='html'?s.html:s.file==='js'?(s.js||''):s.css).split('\n'),gx=CX+12,cx=gx+Math.round(FSZ*2.3),maxW=1050-cx,base=80+Math.round(LH*.62);
+  const all=s[s.file].split('\n'),gx=CX+12,cx=gx+Math.round(FSZ*2.3),maxW=1050-cx,base=80+Math.round(LH*.62);
   const Ls=all.map((l,i)=>layoutLine(l,s.file,i===s.line?s.sel:'',maxW));
   let acc=0;const start=Ls.map(L=>{const a=acc;acc+=L.rows.length;return a});
   const cl=Math.max(0,Math.min(s.line,all.length-1)),curRow=(start[cl]||0)+(Ls[cl]?Ls[cl].endRow:0);
@@ -827,6 +983,8 @@ function aiCfg(){const p=$('aiProv').value;
   $('aiProv').addEventListener('change',()=>{lset('aiProv',$('aiProv').value);aiLoad();$('aimsg').textContent=''});
   $('aiKey').addEventListener('change',()=>lset('aiKey_'+$('aiProv').value,$('aiKey').value.trim()));
   $('aiModel').addEventListener('change',()=>lset('aiModel_'+$('aiProv').value,$('aiModel').value.trim()));
+  const js=ls('runjs');if(js!=null)$('runjs').checked=js==='1';
+  $('runjs').addEventListener('change',()=>lset('runjs',$('runjs').checked?'1':'0'));
   const on=ls('aiOn');if(on!=null)$('aiOn').checked=on==='1';
   $('aiOn').addEventListener('change',()=>lset('aiOn',$('aiOn').checked?'1':'0'));
   $('aiTestBtn').onclick=async()=>{const c=aiCfg(),bad=aiProblem(c);if(bad){$('aimsg').textContent=bad+'.';return}
@@ -856,8 +1014,21 @@ $('go').onclick=async()=>{
   const typed=planTiming(mode,steps).typed;
   setSize(+$('tsz').value||1.6);
   resetMouse();POST=false;PS=0;const sd=measureScroll(steps.at(-1)),total=typed;
-  EX.plan=null;EX.on=false;
-  if(mode!=='code'&&$('aiOn').checked){
+  EX.plan=null;EX.on=false;LIVE.on=false;liveStop();
+  const src=$('src').value,live=$('runjs').checked&&hasScripts(src);
+  if(live){
+    try{
+      say('Starting the page…');await liveLoad(src);
+      let cfg=null;if(mode!=='code'&&$('aiOn').checked){cfg=aiCfg();if(aiProblem(cfg)){say(aiProblem(cfg)+'. Exploring without AI.');cfg=null}}
+      const r=mode==='code'?{plan:[],total:6,warn:''}:await liveTour(cfg,say);
+      await liveLoad(src);                                 // a fresh start for the recording
+      img=await liveImage();
+      LIVE.plan=r.plan;LIVE.i=0;LIVE.on=true;sd.total=r.total;
+      const probs=LIVE.errors.length?' The page reported: '+LIVE.errors[0]:'';
+      say((r.warn?'The AI stopped: '+r.warn+'. ':'')+'Recording the running page.'+probs);
+    }catch(e){LIVE.on=false;liveStop();say('Could not run the page: '+e.message)}
+  }
+  if(!LIVE.on&&mode!=='code'&&$('aiOn').checked){
     const cfg=aiCfg(),bad=aiProblem(cfg);
     if(bad)say(bad+' to use the AI explorer. Recording without it.');
     else try{
@@ -866,7 +1037,8 @@ $('go').onclick=async()=>{
       if(r.warn)say('The AI stopped early: '+r.warn);
     }catch(e){EX.on=false;say('The AI explorer failed: '+e.message+'. Recording without it.')}
   }
-  sd.total=planTiming(mode,steps,sd.total,!!EX.plan).post;
+  sd.total=planTiming(mode,steps,sd.total,!!EX.plan||LIVE.on).post;
+  if(LIVE.on&&mode==='code')sd.total=6;
   exStart();
   cv.width=+$('res').value;cv.height=cv.width*9/16;
   $('go').disabled=true;$('save').disabled=true;$('stop').disabled=false;stopNow=false;img=null;domKey='';busy=false;SCR={html:0,css:0,js:0};LAST=0;window.VSVid&&VSVid.recording(true);$('pbar').style.width='0%';
@@ -888,7 +1060,7 @@ $('go').onclick=async()=>{
   ext = mime.includes('mp4') ? 'mp4' : 'webm';
   const rec=new MediaRecorder(stream,{mimeType:mime,videoBitsPerSecond:cv.width>=1920?14e6:9e6}),chunks=[];
   rec.ondataavailable=e=>chunks.push(e.data);
-  rec.onstop=()=>{POST=false;PS=0;blob=new Blob(chunks,{type:mime});$('go').disabled=false;$('stop').disabled=true;$('save').disabled=false;$('pbar').style.width='100%';window.VSVid&&VSVid.recording(false);$('msg').textContent='Done. Tap Save video.';ac.close()};
+  rec.onstop=()=>{POST=false;PS=0;LIVE.on=false;liveStop();blob=new Blob(chunks,{type:mime});$('go').disabled=false;$('stop').disabled=true;$('save').disabled=false;$('pbar').style.width='100%';window.VSVid&&VSVid.recording(false);$('msg').textContent='Done. Tap Save video.';ac.close()};
   draw(steps[0],0);if(mode==='explore')focusPreview();rec.start(1000);
   const t0=performance.now();let i=0,end=steps[0].d,lastClick=0,logoStart=0;
   (function frame(){
@@ -896,9 +1068,9 @@ $('go').onclick=async()=>{
     if(stopNow){rec.stop();return}
     if(t<total+sd.total){
       let typedNow=false;while(t>end&&i<steps.length-1){end+=steps[++i].d;typedNow=typedNow||steps[i].key}
-      POST=t>=total;if(POST&&EX.plan)exStep(t-total,t);else PS=POST&&mode!=='code'?scrollAt(t-total,sd.D):0;
+      POST=t>=total;if(POST&&LIVE.on)liveStep(t-total,t);else if(POST&&EX.plan)exStep(t-total,t);else PS=POST&&mode!=='code'?scrollAt(t-total,sd.D):0;
       if(typedNow&&t-lastClick>.07){const b=ac.createBufferSource();b.buffer=noise;b.connect(out);b.start();lastClick=t}
-      renderPreview(steps[i],t);draw(steps[i],t);if(mode==='explore')focusPreview();
+      if(POST&&LIVE.on){if(!LIVE.busy){LIVE.busy=true;liveImage().then(c=>{img=c}).catch(()=>{}).finally(()=>{LIVE.busy=false})}}else renderPreview(steps[i],t);draw(steps[i],t);if(mode==='explore')focusPreview();
       $('msg').textContent=`Recording ${Math.floor(t)}s of ${Math.ceil(total+sd.total)}s`;$('pbar').style.width=Math.min(100,t/(total+sd.total)*100)+'%';
     }else if(logo){
       if(!logoStart){logoStart=t;logo.play?.()}
