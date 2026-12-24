@@ -29,6 +29,8 @@ button{flex:1 1 140px;font:inherit;font-weight:700;font-size:15px;border:0;borde
 button.ghost{background:#262b36;color:var(--fg)}
 button.ok{background:var(--ok);color:#052e16}
 button:disabled{opacity:.35;cursor:default}
+.bar i.busy{width:35%!important;transition:none;animation:vsvslide 1.3s ease-in-out infinite}
+@keyframes vsvslide{from{margin-left:-35%}to{margin-left:100%}}
 .bar{height:6px;background:#252a36;border-radius:9px;overflow:hidden;margin-top:14px}
 .bar i{display:block;height:100%;width:0;background:linear-gradient(90deg,var(--acc),var(--acc2));transition:width .3s}
 #msg,#cmsg{color:var(--mut);font-size:13px;margin-top:10px;min-height:1.4em}
@@ -95,6 +97,7 @@ h1 { color: white; font-size: 34px; margin: 0 0 12px; }
 <section class="card"><h3>WebM to MP4</h3>
   <p class="hint">Put a WebM file here. It is converted to MP4 and saved in Downloads/VSVid.</p>
   <div class="row"><button id="pick" class="drop" type="button">Tap here to choose a WebM file</button><button id="convert" class="ok" disabled>Convert to MP4</button></div>
+  <div class="bar" id="cwrap" hidden><i id="cbar"></i></div>
   <div id="cmsg">No file chosen yet.</div>
 </section>
 <section class="card preview"><canvas id="cv" width="1280" height="720"></canvas></section>
@@ -849,7 +852,6 @@ $('save').onclick=async()=>{
   const name='coding-video.'+ext;
   if(window.VSVid){
     const msg=t=>{$('msg').textContent=t};
-    window.__saved=(ok,m)=>{msg(ok?'Saved to '+m:'Could not save the video. '+m);$('save').disabled=false};
     try{
       $('save').disabled=true;msg(ext==='webm'?'Converting WebM to MP4…':'Saving…');
       if(!VSVid.begin(name,blob.type||''))return;
@@ -869,7 +871,19 @@ $('save').onclick=async()=>{
     else{const a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download=name;a.click()}
   }catch(e){$('msg').textContent='Save did not complete: '+(e.message||e.code)}
 };
-window.__convert=m=>{const t=String(m||'');const c=$('cmsg');if(c)c.textContent=t;if($('msg')&&/Convert|MP4|Saved|Could not/i.test(t))$('msg').textContent=t;const b=$('convert');if(b&&!/^Converting|^Reading/.test(t))b.disabled=false};
+/* conversion progress: a percentage when Android knows it, otherwise a moving bar with the seconds spent */
+function convProg(pct,on,ok=true){
+  if(on)$('cwrap').hidden=false;
+  for(const i of [$('pbar'),$('cbar')]){i.classList.toggle('busy',on&&pct==null);
+    if(on){if(pct!=null)i.style.width=pct+'%'}else i.style.width=ok?'100%':'0%'}
+}
+/* the final answer, for a saved recording and for a picked WebM alike */
+window.__saved=(ok,m)=>{
+  const t=ok?'Saved to '+m:'Could not save the video. '+m;
+  convProg(null,false,ok);$('msg').textContent=t;$('cmsg').textContent=t;
+  $('save').disabled=!blob;$('convert').disabled=false;
+};
+window.__convert=m=>{const t=String(m||'');if(/^Converting/.test(t)){const n=t.match(/(\d+)%/);convProg(n?+n[1]:null,true)}const c=$('cmsg');if(c)c.textContent=t;if($('msg')&&/Convert|MP4|Saved|Could not/i.test(t))$('msg').textContent=t;const b=$('convert');if(b&&!/^Converting|^Reading/.test(t))b.disabled=false};
 window.__picked=name=>{const c=$('cmsg');if(c)c.textContent=name+' selected. Tap Convert to MP4.';const b=$('convert');if(b)b.disabled=false};
 if($('pick'))$('pick').onclick=()=>{
   if(window.VSVid){const c=$('cmsg');if(c)c.textContent='Choose a WebM file…';VSVid.pickWebm();}

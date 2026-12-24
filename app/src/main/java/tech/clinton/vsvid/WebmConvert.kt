@@ -65,10 +65,13 @@ class WebmConvert(private val context: Context) {
         transformer = t
         val item = MediaItem.fromUri(Uri.fromFile(input))
         ticking = true
+        val started = android.os.SystemClock.elapsedRealtime()
         val tick = object : Runnable {
             override fun run() {
                 if (!ticking || transformer !== t) return
                 if (t.getProgress(holder) == Transformer.PROGRESS_STATE_AVAILABLE) onProgress(holder.progress.coerceIn(0, 99))
+                // Recorded WebM often has no duration, so no percentage exists: report seconds spent, as -(seconds + 1).
+                else onProgress(-((android.os.SystemClock.elapsedRealtime() - started) / 1000).toInt() - 1)
                 handler.postDelayed(this, 400)
             }
         }

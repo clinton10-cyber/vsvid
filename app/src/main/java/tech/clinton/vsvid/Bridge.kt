@@ -159,7 +159,7 @@ class Bridge(private val a: Activity) {
             val outMp4 = File(a.cacheDir, "vsvid-out.mp4")
             val c = WebmConvert(a)
             converter = c
-            c.start(input, outMp4, { p -> phase("Converting WebM to MP4… $p%") }) { err, silent ->
+            c.start(input, outMp4, { p -> phase(if (p >= 0) "Converting WebM to MP4… $p%" else "Converting WebM to MP4… ${-p - 1}s") }) { err, silent ->
                 converter = null
                 converting = false
                 if (err != null) report(false, "Could not convert to MP4: $err")
