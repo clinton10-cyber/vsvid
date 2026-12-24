@@ -60,6 +60,7 @@ h1 { color: white; font-size: 34px; margin: 0 0 12px; }
 </section>
 <section class="card"><h3>Settings</h3>
   <div class="grid">
+    <label>Video type <select id="mode"><option value="both" selected>Both: code, then explore</option><option value="code">Code only</option><option value="explore">Exploring only</option></select></label>
     <label>Typing speed <select id="speed"><option value="25">Slow</option><option value="50" selected>Normal</option><option value="100">Fast</option><option value="220">Very fast</option></select></label>
     <label>Value tweaking <select id="tweak"><option value="0">Off</option><option value="0.2">A little</option><option value="0.45" selected>Often</option><option value="1">Every number</option></select></label>
     <label>Human mistakes <select id="mist"><option value="0">Off</option><option value="0.6" selected>A few</option><option value="1">Often</option></select></label>
@@ -712,6 +713,23 @@ function caretAt(L,idx){let n=0;g.font=MONO;
   for(let r=0;r<L.rows.length;r++)for(const tk of L.rows[r]){if(idx<=n+tk.t.length)return{x:tk.x+g.measureText(tk.t.slice(0,idx-n)).width,row:r};n+=tk.t.length}
   return{x:L.endX,row:L.endRow}}
 let SCR={html:0,css:0},LAST=0;
+/* ---------- video type: code only, exploring only, or both ---------- */
+function finishedStep(steps){
+  const s=steps[steps.length-1];s.d=0;s.key=false;s.tab=undefined;s.sel=undefined;s.caret=undefined;return s;
+}
+/* typed = seconds of typing; post = seconds after it (a short hold for code only, the tour otherwise) */
+function planTiming(mode,steps,tour=0,hasPlan=false){
+  const typed=mode==='explore'?0:steps.reduce((a,s)=>a+s.d,0);
+  const post=mode==='code'?2.5:mode==='explore'&&!hasPlan?Math.max(tour,8):tour;
+  return{typed,post};
+}
+/* exploring only: the preview window fills the height of the video, centred, instead of the editor */
+function focusPreview(){
+  const k=cv.width/1920,w=860*1080/1014,x=(1920-w)/2;
+  g.setTransform(k,0,0,k,0,0);
+  g.drawImage(cv,1060*k,38*k,860*k,1014*k,x,0,w,1080);
+  g.fillStyle='#14161c';g.fillRect(0,0,x,1080);g.fillRect(x+w,0,1920-x-w,1080);
+}
 function draw(s,t){
   g.setTransform(cv.width/1920,0,0,cv.width/1920,0,0);g.textBaseline='middle';
   box(0,0,1920,1080,'#1e1e1e');box(0,0,1920,38,'#323233');
@@ -763,6 +781,8 @@ function aiCfg(){const p=$('aiProv').value;
   const p=ls('aiProv');if(p&&PROVIDERS[p])$('aiProv').value=p;
   $('base').value=ls('base')||'';$('aiBase').value=ls('aiBase')||'';if(ls('aiSteps'))$('aiSteps').value=ls('aiSteps');
   aiLoad();
+  if(ls('mode'))$('mode').value=ls('mode');
+  $('mode').addEventListener('change',()=>lset('mode',$('mode').value));
   $('base').addEventListener('change',()=>lset('base',$('base').value));
   $('aiBase').addEventListener('change',()=>lset('aiBase',$('aiBase').value));
   $('aiSteps').addEventListener('change',()=>lset('aiSteps',$('aiSteps').value));
@@ -792,12 +812,14 @@ $('go').onclick=async()=>{
   try{const miss=await loadAssets($('src').value,{base:$('base').value,say});
     $('amsg').textContent=miss.length?`${miss.length} file(s) could not be loaded, for example ${miss.slice(0,2).join(' and ')}`:(ASSETS.size||PICKED.size?'Fonts, icons and images loaded.':'');
   }catch(e){say('Could not load fonts and images: '+e.message)}
-  const speed=+$('speed').value,parsed=parse($('src').value),steps=script(parsed,speed,+$('tweak').value,+$('mist').value);
-  const typed=steps.reduce((a,s)=>a+s.d,0);
+  const mode=$('mode').value,speed=+$('speed').value,parsed=parse($('src').value);
+  let steps=script(parsed,speed,mode==='explore'?0:+$('tweak').value,mode==='explore'?0:+$('mist').value);
+  if(mode==='explore')steps=[finishedStep(steps)];          // no typing: start on the finished page
+  const typed=planTiming(mode,steps).typed;
   setSize(+$('tsz').value||1.6);
   resetMouse();POST=false;PS=0;const sd=measureScroll(steps.at(-1)),total=typed;
   EX.plan=null;EX.on=false;
-  if($('aiOn').checked){
+  if(mode!=='code'&&$('aiOn').checked){
     const cfg=aiCfg(),bad=aiProblem(cfg);
     if(bad)say(bad+' to use the AI explorer. Recording without it.');
     else try{
@@ -806,6 +828,7 @@ $('go').onclick=async()=>{
       if(r.warn)say('The AI stopped early: '+r.warn);
     }catch(e){EX.on=false;say('The AI explorer failed: '+e.message+'. Recording without it.')}
   }
+  sd.total=planTiming(mode,steps,sd.total,!!EX.plan).post;
   exStart();
   cv.width=+$('res').value;cv.height=cv.width*9/16;
   $('go').disabled=true;$('save').disabled=true;$('stop').disabled=false;stopNow=false;img=null;domKey='';busy=false;SCR={html:0,css:0};LAST=0;window.VSVid&&VSVid.recording(true);$('pbar').style.width='0%';
@@ -828,16 +851,16 @@ $('go').onclick=async()=>{
   const rec=new MediaRecorder(stream,{mimeType:mime,videoBitsPerSecond:cv.width>=1920?14e6:9e6}),chunks=[];
   rec.ondataavailable=e=>chunks.push(e.data);
   rec.onstop=()=>{POST=false;PS=0;blob=new Blob(chunks,{type:mime});$('go').disabled=false;$('stop').disabled=true;$('save').disabled=false;$('pbar').style.width='100%';window.VSVid&&VSVid.recording(false);$('msg').textContent='Done. Tap Save video.';ac.close()};
-  draw(steps[0],0);rec.start(1000);
+  draw(steps[0],0);if(mode==='explore')focusPreview();rec.start(1000);
   const t0=performance.now();let i=0,end=steps[0].d,lastClick=0,logoStart=0;
   (function frame(){
     const t=(performance.now()-t0)/1000;
     if(stopNow){rec.stop();return}
     if(t<total+sd.total){
       let typedNow=false;while(t>end&&i<steps.length-1){end+=steps[++i].d;typedNow=typedNow||steps[i].key}
-      POST=t>=total;if(POST&&EX.plan)exStep(t-total,t);else PS=POST?scrollAt(t-total,sd.D):0;
+      POST=t>=total;if(POST&&EX.plan)exStep(t-total,t);else PS=POST&&mode!=='code'?scrollAt(t-total,sd.D):0;
       if(typedNow&&t-lastClick>.07){const b=ac.createBufferSource();b.buffer=noise;b.connect(out);b.start();lastClick=t}
-      renderPreview(steps[i],t);draw(steps[i],t);
+      renderPreview(steps[i],t);draw(steps[i],t);if(mode==='explore')focusPreview();
       $('msg').textContent=`Recording ${Math.floor(t)}s of ${Math.ceil(total+sd.total)}s`;$('pbar').style.width=Math.min(100,t/(total+sd.total)*100)+'%';
     }else if(logo){
       if(!logoStart){logoStart=t;logo.play?.()}
