@@ -525,11 +525,13 @@ function collectEls(d){
 const PROVIDERS={
   anthropic:{label:'Anthropic',model:'claude-sonnet-5-5'},
   openai:{label:'OpenAI',model:'gpt-4o-mini'},
-  gemini:{label:'Google Gemini',model:'gemini-2.5-flash'},
+  gemini:{label:'Google Gemini',model:'gemini-3.8-flash'},
   openrouter:{label:'OpenRouter',model:'openrouter/auto'},
-  groq:{label:'Groq',model:'meta-llama/llama-4-scout-17b-16e-instruct'},   // the explorer needs a model that can see images
+  groq:{label:'Groq',model:'qwen/qwen3.8-27b'},   // the explorer needs a model that can see images
   custom:{label:'Custom (OpenAI-compatible)',model:''}
 };
+// saved names that no longer work for screenshots are swapped for the current default
+const OLD_MODELS=['gemini-2.5-flash','gemini-2.5-pro','meta-llama/llama-4-scout-17b-16e-instruct','llama-3.1-8b-instant'];
 const EX_SYS='You are testing a web page that someone has just finished coding. You see a screenshot of it in a phone-sized window and a list of its interactive elements with page coordinates. Explore it like a curious visitor so the whole page gets checked: scroll through every section, hover over and click navigation links, menus (including a hamburger menu if the layout shows one), buttons, accordions and form fields, and type into inputs. Do one action at a time. Do not repeat an action. Call "finish" once you have seen everything. Reply with ONLY one JSON object and nothing else, for example {"action":"click","id":12,"note":"opening the menu"}. Fields: action ("hover", "click", "scroll", "type" or "finish"); id (element id from the list, for hover, click and type); scroll_to (page y in pixels, for scroll); text (what to type, for type); note (one short sentence about what you are checking).';
 /* https://host -> https://host/v1/chat/completions ; https://host/v1 -> .../v1/chat/completions */
 function customUrl(base){
@@ -550,19 +552,20 @@ function aiRequest(c,img,info,sys=EX_SYS){
   if(c.provider==='anthropic'){
     H['x-api-key']=c.key;H['anthropic-version']='2023-06-01';H['anthropic-dangerous-direct-browser-access']='true';
     const content=[];if(img)content.push({type:'image',source:{type:'base64',media_type:'image/jpeg',data:img}});content.push({type:'text',text:info});
-    return{url:'https://api.anthropic.com/v1/messages',headers:H,body:{model:c.model,max_tokens:300,system:sys,messages:[{role:'user',content}]}};
+    return{url:'https://api.anthropic.com/v1/messages',headers:H,body:{model:c.model,max_tokens:1024,system:sys,messages:[{role:'user',content}]}};
   }
   if(c.provider==='gemini'){
     H['x-goog-api-key']=c.key;                                          // in a header, never in the URL
     const parts=[];if(img)parts.push({inline_data:{mime_type:'image/jpeg',data:img}});parts.push({text:info});
     return{url:'https://generativelanguage.googleapis.com/v1beta/models/'+encodeURIComponent(c.model.replace(/^models\//,''))+':generateContent',headers:H,
-      body:{contents:[{role:'user',parts}],systemInstruction:{parts:[{text:sys}]},generationConfig:{maxOutputTokens:300}}};
+      body:{contents:[{role:'user',parts}],systemInstruction:{parts:[{text:sys}]},generationConfig:{maxOutputTokens:4096,responseMimeType:'application/json'}}};
   }
   if(c.key)H.authorization='Bearer '+c.key;                             // OpenAI, OpenRouter, Groq and custom servers
   if(c.provider==='openrouter')H['x-title']='VS Vid';
   const content=[{type:'text',text:info}];if(img)content.push({type:'image_url',image_url:{url:'data:image/jpeg;base64,'+img}});
   const body={model:c.model,messages:[{role:'system',content:sys},{role:'user',content:img?content:info}]};
-  body[c.provider==='openai'?'max_completion_tokens':'max_tokens']=300;  // newer OpenAI models reject max_tokens
+  body[c.provider==='openai'||c.provider==='groq'?'max_completion_tokens':'max_tokens']=4096;  // thinking models spend tokens before answering
+  if(c.provider==='groq')body.response_format={type:'json_object'};
   const url={openai:'https://api.openai.com/v1/chat/completions',openrouter:'https://openrouter.ai/api/v1/chat/completions',groq:'https://api.groq.com/openai/v1/chat/completions'}[c.provider]||customUrl(c.baseUrl);
   return{url,headers:H,body};
 }
@@ -577,7 +580,7 @@ function aiText(c,j){
   return typeof ct==='string'?ct:Array.isArray(ct)?ct.map(x=>x&&x.text||'').join(''):'';
 }
 function parseAction(t){
-  t=(t||'').replace(/```(?:json)?/gi,'');const i=t.indexOf('{');
+  t=(t||'').replace(/<think>[\s\S]*?<\/think>/gi,'').replace(/```(?:json)?/gi,'');const i=t.indexOf('{');
   if(i>=0){let d=0,q=false,esc=false;
     for(let k=i;k<t.length;k++){const ch=t[k];
       if(q){if(esc)esc=false;else if(ch==='\\')esc=true;else if(ch==='"')q=false}
@@ -586,20 +589,24 @@ function parseAction(t){
   throw new Error('The AI did not answer with an action');
 }
 function normAction(o){
-  const a=String(o.action||'').toLowerCase(),n=v=>v==null||v===''?undefined:Math.round(+v);
-  return{action:['hover','click','scroll','type','finish','tap','drag','key','wait'].includes(a)?a:'scroll',x:n(o.x),y:n(o.y),x2:n(o.x2),y2:n(o.y2),key:o.key,id:n(o.id),scroll_to:n(o.scroll_to),text:o.text==null?undefined:String(o.text),note:o.note};
+  const a=String(o.action||'').toLowerCase(),spot=o.spot==null?undefined:Math.round(+o.spot),n=v=>v==null||v===''?undefined:Math.round(+v);
+  return{action:['hover','click','scroll','type','finish','tap','drag','key','wait'].includes(a)?a:'scroll',spot,x:n(o.x),y:n(o.y),x2:n(o.x2),y2:n(o.y2),key:o.key,id:n(o.id),scroll_to:n(o.scroll_to),text:o.text==null?undefined:String(o.text),note:o.note};
 }
 async function aiCall(c,img,info,sys){
   const bad=aiProblem(c);if(bad)throw new Error(bad);
   const q=aiRequest(c,img,info,sys),scrub=m=>c.key?String(m).split(c.key).join('…'):String(m);
-  let r;try{r=await net(q.url,{method:'POST',headers:q.headers,body:JSON.stringify(q.body),timeout:60000})}catch(e){throw new Error(scrub(e.message))}
+  const send=()=>net(q.url,{method:'POST',headers:q.headers,body:JSON.stringify(q.body),timeout:60000});
+  let r;try{r=await send();
+    if(r.status===400&&q.body.response_format){delete q.body.response_format;r=await send()}   // some models refuse JSON mode
+    if(r.status===429||r.status===503){await new Promise(ok=>setTimeout(ok,8000));r=await send()}   // busy or rate limited: wait, try once more
+  }catch(e){throw new Error(scrub(e.message))}
   let j;try{j=JSON.parse(new TextDecoder().decode(r.bytes))}catch{throw new Error('The server sent something unreadable (status '+r.status+')')}
   if(r.status>=400){const e=j.error;throw new Error(scrub((e&&(e.message||(typeof e==='string'&&e)))||j.message||('API error '+r.status)))}
   return aiText(c,j);
 }
 const askAI=async(c,img,info)=>parseAction(await aiCall(c,img,info));
-async function aiTest(c){   // a tiny text-only request: checks the key, the model name and the answer format
-  const t=await aiCall(c,null,'Test. Answer with exactly this JSON and nothing else: {"action":"finish"}');
+async function aiTest(c,img=null){   // checks the key, the model name, that it takes a picture, and the answer format
+  const t=await aiCall(c,img,'Test. Answer with exactly this JSON and nothing else: {"action":"finish"}');
   parseAction(t);return true;
 }
 /* the loop: look, ask, work out what happens, and write it down as a timeline the recording plays back */
@@ -775,11 +782,13 @@ async function liveImage(){
   if(LIVE.dom)x.drawImage(LIVE.dom,0,0,860,932);
   return LIVE.cv;
 }
-const LIVE_SYS='You are testing a running web app shown in a screenshot that is 860 by 932 pixels. Explore it like a curious user: find the main button, open what it opens, try tabs, type into fields, submit, go back, and drag to rotate or swipe if it looks like a 3D scene or a game. Do one action at a time and do not repeat yourself. Reply with ONLY one JSON object: {"action":"tap","x":430,"y":400,"note":"..."} . action is "tap" (x,y), "drag" (x,y,x2,y2), "type" (text; tap the field first), "key" (key, for example "Enter" or "ArrowUp"), "scroll" (scroll_to), "wait" or "finish". Coordinates are pixels in the screenshot. A list of places that look clickable is given; prefer those for tap.';
+const LIVE_SYS='You are testing a running web app shown in a screenshot that is 860 by 932 pixels. Explore it like a curious user: find the main button, open what it opens, try tabs, type into fields, submit, go back, and drag to rotate or swipe if it looks like a 3D scene or a game. Do one action at a time and do not repeat yourself. You get a numbered list of places that can be clicked. Reply with ONLY one JSON object, for example {"action":"tap","spot":2,"note":"..."} . action is "tap" (spot number from the list, or x,y), "drag" (x,y,x2,y2), "type" (text; tap the field first), "key" (key, for example "Enter" or "ArrowUp"), "scroll" (scroll_to), "wait" or "finish". Coordinates are pixels in the screenshot. A list of places that look clickable is given; prefer those for tap.';
 /* plays one action into the plan and, at the same moments, into the running page. Times match, so the recording repeats it. */
 function liveEvents(a,T){
+  if(a.action==='click')a={...a,action:'tap'};
   const c=(v,m)=>Math.max(1,Math.min(m,Math.round(Number.isFinite(+v)?+v:m/2))),x=c(a.x,859),y=c(a.y,931),ev=[];
-  if(a.action==='tap'){ev.push({t:T,type:'move',x,y,dur:.8},{t:T+.9,type:'down',x,y},{t:T+1,type:'up',x,y});T+=4.1}
+  if(a.action==='hover'){ev.push({t:T,type:'move',x,y,dur:.8});T+=2}
+  else if(a.action==='tap'){ev.push({t:T,type:'move',x,y,dur:.8},{t:T+.9,type:'down',x,y},{t:T+1,type:'up',x,y});T+=4.1}
   else if(a.action==='drag'){const x2=c(a.x2,859),y2=c(a.y2,931);ev.push({t:T,type:'move',x,y,dur:.7},{t:T+.8,type:'down',x,y},{t:T+.8,type:'drag',x,y,x2,y2,dur:1.4},{t:T+2.25,type:'up',x:x2,y:y2});T+=3.3}
   else if(a.action==='type'){const s=String(a.text||'hello').slice(0,22);for(let k=1;k<=s.length;k++){ev.push({t:T,type:'text',text:s.slice(0,k)});T+=.13}T+=1.2}
   else if(a.action==='key'){ev.push({t:T,type:'key',key:String(a.key||'Enter').slice(0,20)});T+=1.6}
@@ -806,7 +815,7 @@ async function liveRun(ev,len){
 }
 /* plan the tour: with an AI, or without one by trying what looks clickable */
 async function liveTour(cfg,say){
-  const plan=[],hist=[];let T=1,warn='';const tried=[];
+  const plan=[],hist=[];let T=1,warn='',fails=0;const tried=[];
   const steps=cfg?cfg.steps:5;
   for(let n=0;n<steps;n++){
     say(cfg?`AI is testing the running page… step ${n+1} of ${steps}`:`Looking around the running page… ${n+1} of ${steps}`);
@@ -815,9 +824,11 @@ async function liveTour(cfg,say){
     if(cfg){
       try{
         const pic=(await liveImage()).toDataURL('image/jpeg',.75).split(',')[1];
-        const info=`Step ${n+1} of ${steps}. Places that look clickable (x,y text):\n`+(sp.map(s=>`${s.x},${s.y} ${s.text}`).join('\n')||'none found')+'\nDone so far: '+(hist.join('; ')||'nothing yet')+'.';
+        const info=`Step ${n+1} of ${steps}. Places that look clickable (x,y text):\n`+(sp.map((s,i)=>`${i+1}. at ${s.x},${s.y} ${s.text}`).join('\n')||'none found')+'\nDone so far: '+(hist.join('; ')||'nothing yet')+'.';
         a=parseAction(await aiCall(cfg,pic,info,LIVE_SYS));
-      }catch(e){warn=e.message;cfg=null}
+        const hit=sp[a.spot-1];if(hit){a.x=hit.x;a.y=hit.y}
+        if((a.action==='tap'||a.action==='click')&&(a.x==null||a.y==null))a=null;
+      }catch(e){warn=e.message;if(++fails>=2)cfg=null}
     }
     if(a&&a.action==='finish')break;
     if(!a){const s=sp.find(s=>!tried.some(p=>Math.hypot(p.x-s.x,p.y-s.y)<30));
@@ -1026,7 +1037,8 @@ function aiLoad(){const p=$('aiProv').value;
   $('aiKey').value=ls('aiKey_'+p)||'';$('aiModel').value=ls('aiModel_'+p)||'';$('aiModel').placeholder=PROVIDERS[p].model||'model name';
   $('aiBaseRow').style.display=p==='custom'?'':'none'}
 function aiCfg(){const p=$('aiProv').value;
-  return{provider:p,key:$('aiKey').value.trim(),model:$('aiModel').value.trim()||PROVIDERS[p].model,baseUrl:$('aiBase').value.trim(),steps:+$('aiSteps').value}}
+  const m=$('aiModel').value.trim();
+  return{provider:p,key:$('aiKey').value.trim(),model:!m||OLD_MODELS.includes(m)?PROVIDERS[p].model:m,baseUrl:$('aiBase').value.trim(),steps:+$('aiSteps').value}}
 (function(){
   const p=ls('aiProv');if(p&&PROVIDERS[p])$('aiProv').value=p;
   $('base').value=ls('base')||'';$('aiBase').value=ls('aiBase')||'';if(ls('aiSteps'))$('aiSteps').value=ls('aiSteps');
@@ -1048,7 +1060,7 @@ function aiCfg(){const p=$('aiProv').value;
   $('aiTestBtn').onclick=async()=>{const c=aiCfg(),bad=aiProblem(c);if(bad){$('aimsg').textContent=bad+'.';return}
     lset('aiKey_'+c.provider,c.key);lset('aiModel_'+c.provider,$('aiModel').value.trim());lset('aiBase',c.baseUrl);
     $('aimsg').textContent='Testing…';$('aiTestBtn').disabled=true;
-    try{await aiTest(c);$('aimsg').textContent='It works: '+PROVIDERS[c.provider].label+' answered using '+c.model+'.'}catch(e){$('aimsg').textContent='Did not work: '+e.message}
+    try{const p=document.createElement('canvas');p.width=p.height=64;p.getContext('2d').fillRect(8,8,48,48);await aiTest(c,p.toDataURL('image/jpeg').split(',')[1]);$('aimsg').textContent='It works: '+PROVIDERS[c.provider].label+' answered using '+c.model+'.'}catch(e){$('aimsg').textContent='Did not work: '+e.message}
     $('aiTestBtn').disabled=false};
 })();
 $('assets').onchange=async()=>{
@@ -1062,7 +1074,7 @@ $('stop').onclick=()=>stopNow=true;
 $('go').onclick=async()=>{
   if(!window.MediaRecorder||!cv.captureStream){$('msg').textContent='This browser cannot record video. Try Chrome.';return}
   const ac=new AudioContext();ac.resume();$('go').disabled=true;
-  const say=m=>{$('msg').textContent=m};
+  const say=m=>{$('msg').textContent=m};const aiSay=m=>{say(m);$('aimsg').textContent=m};$('aimsg').textContent='';
   try{const miss=await loadAssets($('src').value,{base:$('base').value,say});
     $('amsg').textContent=miss.length?`${miss.length} file(s) could not be loaded, for example ${miss.slice(0,2).join(' and ')}`:(ASSETS.size||PICKED.size?'Fonts, icons and images loaded.':'');
   }catch(e){say('Could not load fonts and images: '+e.message)}
@@ -1083,7 +1095,8 @@ $('go').onclick=async()=>{
       img=await liveImage();
       LIVE.plan=r.plan;LIVE.i=0;LIVE.on=true;sd.total=r.total;
       const probs=LIVE.errors.length?' The page reported: '+LIVE.errors[0]:'';
-      say((r.warn?'The AI stopped: '+r.warn+'. ':'')+'Recording the running page.'+probs);
+      if(r.warn)$('aimsg').textContent='The AI had a problem: '+r.warn;
+      say((r.warn?'The AI had a problem: '+r.warn+'. ':'')+'Recording the running page.'+probs);
     }catch(e){LIVE.on=false;liveStop();say('Could not run the page: '+e.message)}
   }
   if(!LIVE.on&&mode!=='code'&&$('aiOn').checked){
@@ -1092,8 +1105,8 @@ $('go').onclick=async()=>{
     else try{
       const r=await explore(steps.at(-1),cfg,say);
       if(r.plan.length){EX.plan=r.plan;EX.total=r.total;EX.on=true;sd.total=r.total}
-      if(r.warn)say('The AI stopped early: '+r.warn);
-    }catch(e){EX.on=false;say('The AI explorer failed: '+e.message+'. Recording without it.')}
+      if(r.warn)aiSay('The AI stopped early: '+r.warn);
+    }catch(e){EX.on=false;aiSay('The AI explorer failed: '+e.message+'. Recording without it.')}
   }
   sd.total=planTiming(mode,steps,sd.total,!!EX.plan||LIVE.on).post;
   if(LIVE.on&&mode==='code')sd.total=6;
