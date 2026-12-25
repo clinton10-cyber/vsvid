@@ -494,6 +494,7 @@ async function pickFiles(files){
 }
 /* what the preview really uses: assets swapped in, and :hover / :focus turned into classes the explorer can switch on */
 function rewriteCss(css){
+  css=asMouse(css);
   css=css.replace(/\((any-)?hover\s*:\s*(hover|none)\)/g,m=>m.replace(/hover/g,'\u0001'));
   css=css.replace(IMP_RE,'').replace(URL_RE,(m,q,u)=>{const d=lookup(u);return d?`url("${d}")`:m})
     .replace(/:focus-within/g,'.vsv-fw').replace(/:focus-visible/g,'.vsv-f').replace(/:focus(?![\w-])/g,'.vsv-f').replace(/:hover/g,'.vsv-h');
@@ -762,17 +763,29 @@ function liveAgent(){
   HTMLCanvasElement.prototype.getContext=function(t,a){if(/webgl/.test(t))a=Object.assign({},a,{preserveDrawingBuffer:true});return gc.call(this,t,a)};
   for(const n of ['setPointerCapture','releasePointerCapture']){const f=Element.prototype[n];Element.prototype[n]=function(i){try{f.call(this,i)}catch(e){}}}
   window.alert=window.confirm=window.prompt=()=>{};
+  const mm=window.matchMedia.bind(window);   // custom cursors are often switched off on touch screens
+  window.matchMedia=q=>mm(String(q).replace(/\(\s*(any-)?(hover\s*:\s*hover|pointer\s*:\s*fine)\s*\)/g,'(min-width:0px)').replace(/\(\s*(any-)?(hover\s*:\s*none|pointer\s*:\s*coarse)\s*\)/g,'(max-width:0px)'));
   const errors=[],note=m=>{if(errors.length<5)errors.push(String(m).slice(0,160))};
   addEventListener('error',e=>note(e.message||('Could not load '+((e.target&&(e.target.src||e.target.href))||'a file'))),true);
   addEventListener('unhandledrejection',e=>note(e.reason));
   const ce=console.error;console.error=(...a)=>{note(a.join(' '));ce.apply(console,a)};
-  let down=null;
+  let down=null,over=null;
   const at=(x,y)=>document.elementFromPoint(x,y)||document.body;
   function ev(type,x,y,el){const C=type.startsWith('pointer')?PointerEvent:MouseEvent;
     el.dispatchEvent(new C(type,{bubbles:true,cancelable:true,composed:true,view:window,clientX:x,clientY:y,screenX:x,screenY:y,button:0,buttons:down&&!/up|click/.test(type)?1:0,pointerId:1,pointerType:'mouse',isPrimary:true}))}
+  function hover(el,x,y){
+    if(el===over)return;
+    const chain=n=>{const a=[];for(;n&&n.nodeType===1;n=n.parentElement)a.push(n);return a},was=chain(over),now=chain(el);
+    const quiet=(type,n,C)=>n.dispatchEvent(new C(type,{clientX:x,clientY:y,view:window,pointerType:'mouse'}));
+    if(over){ev('pointerout',x,y,over);ev('mouseout',x,y,over)}
+    for(const n of was)if(!now.includes(n)){quiet('pointerleave',n,PointerEvent);quiet('mouseleave',n,MouseEvent)}
+    ev('pointerover',x,y,el);ev('mouseover',x,y,el);
+    for(const n of now.reverse())if(!was.includes(n)){quiet('pointerenter',n,PointerEvent);quiet('mouseenter',n,MouseEvent)}
+    over=el;
+  }
   function pointer(t,x,y){
     if(t==='down'){const el=at(x,y);down={x,y,el,moved:false};ev('pointermove',x,y,el);ev('pointerdown',x,y,el);ev('mousedown',x,y,el);if(el.focus)el.focus({preventScroll:true})}
-    else if(t==='move'){const el=down?down.el:at(x,y);if(down&&Math.hypot(x-down.x,y-down.y)>8)down.moved=true;ev('pointermove',x,y,el);ev('mousemove',x,y,el);if(!down){ev('pointerover',x,y,el);ev('mouseover',x,y,el)}}
+    else if(t==='move'){const el=down?down.el:at(x,y);if(down&&Math.hypot(x-down.x,y-down.y)>8)down.moved=true;ev('pointermove',x,y,el);ev('mousemove',x,y,el);if(!down)hover(el,x,y)}
     else if(down){const d=down,el=d.el;down=null;ev('pointerup',x,y,el);ev('mouseup',x,y,el);if(!d.moved)ev('click',x,y,el)}
   }
   const field=()=>{const a=document.activeElement;return a&&/^(INPUT|TEXTAREA)$/.test(a.tagName)?a:document.querySelector('input:not([type=hidden]):not([type=checkbox]):not([type=radio]),textarea')};
@@ -813,6 +826,7 @@ function liveAgent(){
       if(m.k==='snap'){out=await snap();send=out.layers.map(l=>l.bmp)}
       else if(m.k==='spots')out={spots:spots(),errors:errors.slice()};
       else if(m.k==='pointer')pointer(m.t,m.x,m.y);
+      else if(m.k==='hover'){pointer('move',m.x,m.y);out={cursor:getComputedStyle(at(m.x,m.y)).cursor}}
       else if(m.k==='text')typeText(m.text);
       else if(m.k==='key')key(m.key);
       else if(m.k==='scroll')scrollTo(0,m.y);
@@ -822,7 +836,9 @@ function liveAgent(){
 }
 const hasScripts=raw=>/<script\b(?![^>]*type=["']?(application\/(ld\+)?json|importmap))[^>]*>/i.test(raw);
 /* the helper goes in first, before any of the page's own scripts */
+const asMouse=css=>css.replace(/\(\s*(any-)?(hover\s*:\s*hover|pointer\s*:\s*fine)\s*\)/g,'(min-width:0px)').replace(/\(\s*(any-)?(hover\s*:\s*none|pointer\s*:\s*coarse)\s*\)/g,'(max-width:0px)');
 function liveSource(raw){
+  raw=raw.replace(/<style\b[^>]*>[\s\S]*?<\/style>/gi,asMouse);
   const tag='<script>('+liveAgent.toString()+')()<\/script>';
   return /<head[^>]*>/i.test(raw)?raw.replace(/<head[^>]*>/i,m=>m+tag):tag+raw;
 }
@@ -833,7 +849,7 @@ function liveAsk(msg,ms=6000){
   return new Promise((ok,no)=>{const id=++LIVE.seq,to=setTimeout(()=>{LIVE.wait.delete(id);no(new Error('The page stopped answering'))},ms);
     LIVE.wait.set(id,d=>{clearTimeout(to);ok(d)});LIVE.frame.contentWindow.postMessage({...msg,id},'*')});
 }
-function liveStop(){if(LIVE.frame)LIVE.frame.remove();LIVE.frame=null;LIVE.wait.clear();LIVE.busy=false;LIVE.drag=null}
+function liveStop(){PC.css='auto';PC.held=false;PC.busy=false;if(LIVE.frame)LIVE.frame.remove();LIVE.frame=null;LIVE.wait.clear();LIVE.busy=false;LIVE.drag=null}
 async function liveLoad(raw){
   liveStop();LIVE.xml='';LIVE.dom=null;LIVE.errors=[];
   const f=document.createElement('iframe');f.setAttribute('sandbox','allow-scripts');
@@ -919,9 +935,9 @@ function liveStep(u,t){
   const P=LIVE.plan;
   while(LIVE.i<P.length&&u>=P[LIVE.i].t){
     const e=P[LIVE.i++];
-    if(e.type==='move'){mvTo(1060+e.x,120+e.y,t,e.dur);liveAsk({k:'pointer',t:'move',x:e.x,y:e.y}).catch(()=>{})}
+    if(e.type==='move'){mvTo(1060+e.x,120+e.y,t,e.dur)}
     else if(e.type==='drag'){LIVE.drag={...e,t0:u};mvTo(1060+e.x2,120+e.y2,t,e.dur)}
-    else{if(e.type==='down')ripple(M.x,M.y,t);if(e.type==='up')LIVE.drag=null;liveSend(e).catch(()=>{})}
+    else{if(e.type==='down'){ripple(M.x,M.y,t);PC.held=true}if(e.type==='up'){LIVE.drag=null;PC.held=false}liveSend(e).catch(()=>{})}
   }
   const d=LIVE.drag;
   if(d){const k=Math.min(1,(u-d.t0)/d.dur);liveAsk({k:'pointer',t:'move',x:d.x+(d.x2-d.x)*k,y:d.y+(d.y2-d.y)*k}).catch(()=>{})}
@@ -944,7 +960,7 @@ function mouse(s,t,E){
     if(!M.tabClicked&&t-M.tabT>.9){M.tabClicked=1;ripple(M.x,M.y,t)}
   }else{M.tabT=0;M.tabClicked=0}
   if(s.tab){}
-  else if(POST&&(EX.plan||LIVE.on)){}                                                 // the AI explorer moves the pointer (exStep)
+  else if(POST&&(EX.plan||(LIVE.on&&LIVE.plan.length))){}                                                 // the AI explorer moves the pointer (exStep)
   else if(POST){                                                     // typing is done: rest over the preview while it scrolls
     if(!M.post){M.post=1;M.job=null;M.hl=null;M.down=false;mvTo(1480,560,t,1);M.next=t+2}
     else if(t>M.next){mvTo(1250+Math.random()*450,300+Math.random()*500,t,1+Math.random()*.7);M.next=t+1.8+Math.random()*1.4}
@@ -980,6 +996,52 @@ function mouse(s,t,E){
   }
   if(!drag)mvStep(t);
 }
+/* ---------- the page's own cursor: CSS cursor shapes and images, and scripted cursors that follow the mouse ---------- */
+const PC={css:'auto',busy:false,held:false,last:0,img:new Map()};
+const inPreview=(x,y)=>x>=1060&&x<1920&&y>=120&&y<1052;
+/* "url(a.png) 4 2, pointer" -> {url,hx,hy,word:'pointer'} */
+function parseCursor(css){
+  const m=String(css).match(/url\(\s*(?:"((?:\\.|[^"\\])*)"|'([^']*)'|([^)]*))\s*\)(?:\s+(-?[\d.]+)\s+(-?[\d.]+))?/);
+  const word=String(css).split(',').pop().trim();
+  return{url:m?(m[1]||m[2]||m[3]||'').replace(/\\(.)/g,'$1'):'',hx:m&&+m[4]||0,hy:m&&+m[5]||0,word:/^[a-z-]+$/.test(word)?word:'auto'};
+}
+function cursorImage(url){
+  let e=PC.img.get(url);if(e)return e.ready?e.im:null;
+  e={im:new Image(),ready:false};PC.img.set(url,e);
+  e.im.onload=()=>{e.ready=e.im.width>0&&e.im.width<=256};
+  // only data: pictures are drawn, so the recording is never blocked by a picture from another site
+  if(url.startsWith('data:'))e.im.src=url;
+  else{const have=lookup(url),a=abs(url);if(have)e.im.src=have;else if(a)fetchAsset(a).then(d=>{if(d)e.im.src=d})}
+  return null;
+}
+/* which cursor does the page want where the pointer is? (and tell a running page that the mouse moved) */
+function trackCursor(t){
+  if(!inPreview(M.x,M.y)){PC.css='auto';return}
+  if(PC.busy)return;
+  const x=Math.round(M.x-1060),y=Math.round(M.y-120);
+  if(LIVE.on&&POST){
+    if(PC.held||LIVE.drag)return;
+    PC.busy=true;liveAsk({k:'hover',x,y},1500).then(r=>{PC.css=r.cursor||'auto'}).catch(()=>{}).finally(()=>{PC.busy=false});
+  }else if(t-PC.last>.05||t<PC.last){
+    PC.last=t;
+    const d=$('fr').contentDocument,el=d&&d.elementFromPoint(x,y);
+    PC.css=el?d.defaultView.getComputedStyle(el).cursor:'auto';
+  }
+}
+/* draws the page's cursor at 0,0; false means "use the normal arrow" */
+function drawPageCursor(){
+  const c=parseCursor(PC.css);
+  if(c.url){const im=cursorImage(c.url);if(im){g.drawImage(im,-c.hx,-c.hy);return true}}
+  const w=c.word,line=(path,wide=6,thin=2.6)=>{g.beginPath();path();g.strokeStyle='#000';g.lineWidth=wide;g.stroke();g.strokeStyle='#fff';g.lineWidth=thin;g.stroke()};
+  if(w==='none')return true;
+  if(w==='text'){line(()=>{g.moveTo(-6,-13);g.lineTo(6,-13);g.moveTo(0,-13);g.lineTo(0,13);g.moveTo(-6,13);g.lineTo(6,13)});return true}
+  if(w==='crosshair'||w==='move'){line(()=>{g.moveTo(-14,0);g.lineTo(14,0);g.moveTo(0,-14);g.lineTo(0,14)});return true}
+  if(w==='not-allowed'){line(()=>{g.arc(0,0,12,0,7);g.moveTo(-8,-8);g.lineTo(8,8)});return true}
+  if(w==='pointer'||w==='grab'||w==='grabbing'){
+    g.beginPath();[[-3,0],[-3,17],[-7,13],[-11,16],[-4,30],[11,30],[15,21],[15,13],[11,11],[10,13],[9,11],[6,10],[5,12],[3,10],[3,0],[0,-2]].forEach((p,i)=>i?g.lineTo(...p):g.moveTo(...p));g.closePath();
+    g.fillStyle='#fff';g.fill();g.strokeStyle='#000';g.lineWidth=2;g.stroke();return true}
+  return false;
+}
 function drawPointer(t){
   for(const r of M.rip){const u=(t-r.t)/.5;if(u<0||u>1)continue;g.strokeStyle='rgba(255,255,255,'+(.75*(1-u))+')';g.lineWidth=3;g.beginPath();g.arc(r.x,r.y,8+u*30,0,7);g.stroke()}
   M.rip=M.rip.filter(r=>t-r.t<.55);
@@ -988,6 +1050,7 @@ function drawPointer(t){
   if(inCode(M.x,M.y)){                                               // I-beam over the code
     g.beginPath();g.moveTo(-6,-15);g.lineTo(6,-15);g.moveTo(0,-15);g.lineTo(0,15);g.moveTo(-6,15);g.lineTo(6,15);
     g.strokeStyle='#000';g.lineWidth=6;g.stroke();g.strokeStyle='#fff';g.lineWidth=2.6;g.stroke();
+  }else if(inPreview(M.x,M.y)&&drawPageCursor()){
   }else{
     const k=M.down?.9:1.25;g.scale(k,k);
     g.beginPath();g.moveTo(0,0);g.lineTo(0,25);g.lineTo(6.5,19.5);g.lineTo(11,30);g.lineTo(15,28);g.lineTo(10.5,18);g.lineTo(18,18);g.closePath();
@@ -1102,6 +1165,7 @@ function draw(s,t){
   box(1060,120,860,932,'#fff');if(img)g.drawImage(img,1060,120,860,932);
   box(0,1052,1920,28,'#007acc');text(`⑂ main    Ln ${s.line+1}    ${s.file.toUpperCase()}    ◉ Port: 5500`,16,1066,'#fff');
   mouse(s,t,{Ls,start,sc,all,rows,LH,base,cx,CX,TWd,selPos,curX,curY});
+  trackCursor(t);
   drawPointer(t);
 }
 
