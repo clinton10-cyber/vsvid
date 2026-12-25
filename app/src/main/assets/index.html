@@ -62,6 +62,8 @@ h1 { color: white; font-size: 34px; margin: 0 0 12px; }
   <div class="grid">
     <label>Video type <select id="mode"><option value="both" selected>Both: code, then explore</option><option value="code">Code only</option><option value="explore">Exploring only</option></select></label>
     <label>Typing order <select id="order"><option value="dev" selected>Like a developer: base styles, then each tag and its style, with suggestions</option><option value="file">File by file</option></select></label>
+    <label>Writing style <select id="block"><option value="1" selected>Block: close the tag or brace first, then write inside</option><option value="0">Straight: top to bottom</option></select></label>
+    <label>Files <select id="files"><option value="sep" selected>Separate: index.html, style.css, script.js</option><option value="embed">Embedded: style and script inside index.html</option></select></label>
     <label>Typing speed <select id="speed"><option value="25">Slow</option><option value="50" selected>Normal</option><option value="100">Fast</option><option value="220">Very fast</option></select></label>
     <label>Value tweaking <select id="tweak"><option value="0">Off</option><option value="0.2">A little</option><option value="0.45" selected>Often</option><option value="1">Every number</option></select></label>
     <label>Human mistakes <select id="mist"><option value="0">Off</option><option value="0.6" selected>A few</option><option value="1">Often</option></select></label>
@@ -194,25 +196,75 @@ function hintSpots(file,text,extra){
   }
   return out;
 }
-function script({rules,lines,open,head=[],js=''},speed,tweak,mist=0,dev=false){
-  /* Steps no longer hold a copy of the whole page each: a step keeps a few indexes and builds its html/css on demand,
-     so a long page costs kilobytes instead of gigabytes. */
-  const steps=[],html=[],hfix=[],cfin=[],css=new Map();let lastPut=null,ov=null,pend=null;
-  const cache={s:null,h:'',c:'',j:''},jsl=[];
-  function mk(file,line,d,key){
-    const hn=html.length-1,ht=html[hn],hc=hfix.length,cc=cfin.length,lp=lastPut,o=ov,s={d,file,line,key,hasJs:!!js},jn=jsl.length-1,jt=jsl[jn];
-    const build=()=>{if(cache.s===s)return;
-      const els=html.slice(0,hn);for(let k=0;k<hc;k++)els[hfix[k][0]]=hfix[k][1];
-      if(o&&o.file==='html')els[o.i]=o.t;els.push(ht);
-      const m=new Map();for(let k=0;k<cc;k++)m.set(cfin[k][0],cfin[k][1]);if(lp)m.set(lp.i,lp.t);if(o&&o.file==='css')m.set(o.i,o.t);
-      cache.s=s;cache.j=jn<0?'':jsl.slice(0,jn).concat([jt]).join('\n');cache.h=els.join('\n');cache.c=[...m.keys()].sort((x,y)=>x-y).map(k=>m.get(k)).join('\n')};
-    Object.defineProperties(s,{html:{get(){build();return cache.h},enumerable:true},css:{get(){build();return cache.c},enumerable:true},js:{get(){build();return cache.j},enumerable:true}});
-    return s;
+/* ---------- the typing plan ----------
+   Every line of every file has its final place from the start and only becomes visible once it is written, so code can
+   be written in any order: a closing tag or brace first, a rule in the middle of style.css, styles inside <style>. */
+const VOID=/^(area|base|br|col|embed|hr|img|input|link|meta|source|track|wbr)$/i;
+/* opening line index -> the line that closes it */
+function tagPairs(L){
+  const st=[],out=new Map();
+  L.forEach((s,i)=>{const t=s.trim();let m;
+    if(m=t.match(/^<\/([a-zA-Z][\w-]*)\s*>$/)){for(let k=st.length-1;k>=0;k--)if(st[k][0]===m[1].toLowerCase()){out.set(st[k][1],i);st.length=k;break}}
+    else if(m=t.match(/^<([a-zA-Z][\w-]*)\b[^>]*>$/)){if(!VOID.test(m[1])&&!t.endsWith('/>'))st.push([m[1].toLowerCase(),i])}});
+  return out;
+}
+function bracePairs(L){
+  const st=[],out=new Map();let comment=false,tpl=false;
+  L.forEach((s,i)=>{let q=tpl?'`':'';
+    for(let k=0;k<s.length;k++){const c=s[k];
+      if(comment){if(c==='*'&&s[k+1]==='/'){comment=false;k++}continue}
+      if(q){if(c==='\\')k++;else if(c===q)q='';continue}
+      if(c==='/'&&s[k+1]==='/')break;
+      if(c==='/'&&s[k+1]==='*'){comment=true;k++;continue}
+      if(c==='/'&&/(^|[=(,:!&|?{};]\s*)$/.test(s.slice(0,k))){let cls=false;for(k++;k<s.length;k++){const d=s[k];if(d==='\\')k++;else if(d==='[')cls=true;else if(d===']')cls=false;else if(d==='/'&&!cls)break}continue}
+      if(c==='"'||c==="'"||c==='`')q=c;
+      else if('{(['.includes(c))st.push(i);
+      else if('})]'.includes(c)){const o=st.pop();
+        // only a line that just closes can be written early (not "} else {")
+        if(o!==undefined&&o!==i&&/^\s*[})\]]/.test(s)&&!/[{(\[]\s*$/.test(s)&&/[{(\[]\s*$/.test(L[o]))out.set(o,i)}}
+    tpl=q==='`';});
+  return out;
+}
+function script({rules,lines,open,head=[],js='',module=false},speed,tweak,mist=0,dev=false,{embed=false,block=false}={}){
+  const steps=[],log=[],doc={html:[],css:[],js:[]},all=[];
+  const add=(f,lang,t,extra)=>{const l={f,lang,t,on:false,...extra};doc[f].push(l);all.push(l);return l};
+  const jsLines=js?js.split('\n'):[],cssFile=embed?'html':'css',jsFile=embed?'html':'js',ind=embed?'    ':'';
+  rules.forEach(r=>r.done=false);
+  /* lay out the finished files */
+  const H=s=>add('html','html',s);
+  const top=[H('<!DOCTYPE html>'),H('<html>'),H('<head>')];
+  for(const s of head)if(!(embed&&/href="style\.css"/.test(s)))top.push(H(s));
+  const CSS=new Map();
+  const layCss=()=>rules.forEach(r=>CSS.set(r,r.text.split('\n').map(s=>add(cssFile,'css',ind+s))));
+  if(embed&&rules.length){top.push(H('  <style>'));layCss();top.push(H('  </style>'))}
+  top.push(H('</head>'),H(open));
+  const body=lines.filter(l=>!(embed&&/src="script\.js"/.test(l.s))).map(l=>Object.assign(H(l.s),{el:l.el,body:true}));
+  let JS=[];
+  if(embed&&js){body.push(Object.assign(H('  <script'+(module?' type="module"':'')+'>'),{body:true}));JS=jsLines.map(s=>add('html','js',s?'    '+s:''));body.push(Object.assign(H('  <\/script>'),{body:true}))}
+  const end=[H('</body>'),H('</html>')];
+  if(!embed){layCss();JS=jsLines.map(s=>add('js','js',s))}
+  const files=['html',...(!embed&&rules.length?['css']:[]),...(!embed&&js?['js']:[])];
+
+  /* a step only remembers how far the log had got; the files are rebuilt on demand */
+  let at=0;const val=new Map(),cache={s:null};
+  function build(s){
+    if(cache.s===s)return cache;
+    if(s.n<at){val.clear();at=0}
+    for(;at<s.n;at++)val.set(log[at][0],log[at][1]);
+    const pick=f=>{const o=[],g=[];for(const l of f){const v=val.get(l);if(v!==undefined){o.push(v);g.push(l.lang)}}return[o,g]};
+    const [view,langs]=pick(doc[s.file]),byLang=k=>{const o=[];for(const l of all)if(l.lang===k){const v=val.get(l);if(v!==undefined)o.push(v)}return o.join('\n')};
+    Object.assign(cache,{s,view:view.join('\n'),langs,html:byLang('html'),css:byLang('css'),js:byLang('js')});
+    return cache;
   }
-  const snap=(file,line,d,key)=>{const s=mk(file,line,d,key);steps.push(s);return s};
+  const snap=(file,line,d,key)=>{const s={d,file,line,key,n:log.length,files,hasJs:!!js};
+    for(const k of ['view','langs','html','css','js'])Object.defineProperty(s,k,{get(){return build(s)[k]},enumerable:true});
+    steps.push(s);return s};
+  const rowOf=l=>{let n=0;for(const o of doc[l.f]){if(o===l)break;if(o.on)n++}return n};
+  const put=(l,v)=>{l.on=true;log.push([l,v]);return rowOf(l)};
+  const show=(l,d=.14)=>snap(l.f,put(l,l.t),d,false);
+
   const pick=a=>a[Math.floor(Math.random()*a.length)];
   const NB={};['qwertyuiop','asdfghjkl','zxcvbnm'].forEach((row,r,R)=>[...row].forEach((c,i)=>{NB[c]=[row[i-1],row[i+1],R[r-1]&&R[r-1][i],R[r+1]&&R[r+1][i]].filter(Boolean)}));
-  /* a human typo in one word: swapped letters, a missing letter or a doubled one */
   function wrongify(str){
     const ms=[...str.matchAll(/[A-Za-z]{5,}/g)];if(!ms.length)return null;
     const m=pick(ms),w=m[0],a=1+Math.floor(Math.random()*(w.length-3)),k=Math.random();
@@ -222,104 +274,126 @@ function script({rules,lines,open,head=[],js=''},speed,tweak,mist=0,dev=false){
     return text.split(bad).length===2?{text,bad,right:w}:null;
   }
   const jsWords=new Set(js.match(/[A-Za-z_]\w{4,}/g)||[]);
-  function type(file,text,set,paste){
-    if(paste&&text.length>300){snap(file,set(text),rnd(.6,1.1),true);return}   // long lines (SVG...) are pasted, not typed
-    const P=mist*.007;let cool=0;
-    const spots=dev?hintSpots(file,text,jsWords):new Map();let hint=null;
+  /* type `text` into a line; `before` and `after` are already there (an auto-closed tag) */
+  function type(l,text,{before='',after='',paste=false}={}){
+    const lang=l.lang,set=v=>put(l,before+v+after);
+    const step=(v,d,key)=>{const s=snap(l.f,set(v),d,key);if(after)s.caret=before.length+v.length;return s};
+    if(!text)return;
+    if(paste&&text.length>300){step(text,rnd(.6,1.1),true);return}
+    const P=mist*.007;let cool=0,hint=null;
+    const spots=dev?hintSpots(lang,text,jsWords):new Map();
     for(let i=1;i<=text.length;i++){
       while(i<text.length&&/\s/.test(text[i-1])&&/\s/.test(text[i]))i++;
       const ch=text[i-1];
       if(spots.has(i-1))hint={a:i-1,w:spots.get(i-1),take:Math.random()<.65,at:2+(Math.random()<.5?1:0)};
       if(hint&&i>=hint.a+hint.w.length)hint=null;
-      if(P&&!hint&&cool<=0&&i>2&&i<text.length-1&&NB[ch]&&/[a-z]/.test(text[i-2])&&Math.random()<P){   // slips on a key, keeps going, notices, backspaces
+      if(P&&!hint&&cool<=0&&i>2&&i<text.length-1&&NB[ch]&&/[a-z]/.test(text[i-2])&&Math.random()<P){
         const good=text.slice(0,i-1);let typed=pick(NB[ch]);
-        snap(file,set(good+typed),rnd(.5,1.2)/speed,true);
+        step(good+typed,rnd(.5,1.2)/speed,true);
         const extra=Math.floor(rnd(0,3.2));
-        for(let k=0;k<extra&&i+k<text.length;k++){typed+=text[i+k];snap(file,set(good+typed),rnd(.5,1.4)/speed,true)}
-        snap(file,set(good+typed),rnd(.3,.75),false);
-        while(typed.length){typed=typed.slice(0,-1);snap(file,set(good+typed),rnd(.05,.1),true)}
+        for(let k=0;k<extra&&i+k<text.length;k++){typed+=text[i+k];step(good+typed,rnd(.5,1.4)/speed,true)}
+        step(good+typed,rnd(.3,.75),false);
+        while(typed.length){typed=typed.slice(0,-1);step(good+typed,rnd(.05,.1),true)}
         cool=8;
       }
       cool--;
-      const line=set(text.slice(0,i));
-      const st=snap(file,line,rnd(.5,1.6)/speed+(Math.random()<.01?rnd(.2,.6):0),true);
+      const st=step(text.slice(0,i),rnd(.5,1.6)/speed+(Math.random()<.01?rnd(.2,.6):0),true);
       if(hint&&i-hint.a>=1){
-        st.sug={items:suggest(file,hint.w,file==='js'?jsWords:null),n:i-hint.a};
-        if(hint.take&&i-hint.a===hint.at){st.d+=rnd(.22,.4);i=hint.a+hint.w.length-1;hint=null}   // Tab: the word completes itself
+        st.sug={items:suggest(lang,hint.w,lang==='js'?jsWords:null),n:i-hint.a};
+        if(hint.take&&i-hint.a===hint.at){st.d+=rnd(.22,.4);i=hint.a+hint.w.length-1;hint=null}
       }
     }
   }
-  const hLines=n=>html.slice(0,n).reduce((x,e)=>x+e.split('\n').length,0);
-  const cssBefore=i=>[...css.keys()].filter(k=>k<i).reduce((n,k)=>n+css.get(k).split('\n').length,0);
-  function typeHtml(s,human){
-    const n=html.push('')-1,b=hLines(n);let text=s;
-    if(human&&mist&&!pend&&!/^\s*<\//.test(s)&&!/<svg/.test(s)&&s.length>18&&s.length<=300&&Math.random()<.08*mist){
-      const w=wrongify(s);
-      if(w){text=w.text;pend={file:'html',i:n,wrong:w.text,fixed:s,lineIdx:0,bad:w.bad,right:w.right,gap:3+Math.floor(Math.random()*6),since:0}}}
-    type('html',text,v=>{html[n]=v;return b+v.split('\n').length-1},text.length>300);
-  }
-  /* go back to an earlier mistake: the editor scrolls up, the pointer double-clicks the wrong word, the right one is typed in */
+  /* go back to a typo left earlier */
+  let pend=null;
   function fixNow(){
     const p=pend;pend=null;
-    const ls=p.wrong.split('\n'),col=ls[p.lineIdx].lastIndexOf(p.bad),off=ls.slice(0,p.lineIdx).reduce((n,x)=>n+x.length+1,0)+col;
-    const lineNo=(p.file==='html'?hLines(p.i):cssBefore(p.i))+p.lineIdx;
-    snap(p.file,lineNo,rnd(.9,1.4),false).sel=p.bad;
-    for(let k=1;k<=p.right.length;k++){
-      ov={file:p.file,i:p.i,t:p.wrong.slice(0,off)+p.right.slice(0,k)+p.wrong.slice(off+p.bad.length)};
-      snap(p.file,lineNo,rnd(.9,1.8)/speed+.05,true).caret=col+k;
-    }
-    (p.file==='html'?hfix:cfin).push([p.i,p.fixed]);ov=null;
-    snap(p.file,lineNo,rnd(.5,.9),false);
+    const col=p.wrong.lastIndexOf(p.bad),row=rowOf(p.l),f=p.l.f;
+    snap(f,row,rnd(.9,1.4),false).sel=p.bad;
+    for(let k=1;k<=p.right.length;k++){put(p.l,p.wrong.slice(0,col)+p.right.slice(0,k)+p.wrong.slice(col+p.bad.length));
+      snap(f,row,rnd(.9,1.8)/speed+.05,true).caret=col+k}
+    put(p.l,p.l.t);snap(f,row,rnd(.5,.9),false);
   }
+  const later=lang=>{if(pend&&pend.l.lang===lang&&++pend.since>pend.gap)fixNow()};
+  /* a whole line: indent first (like pressing Enter), then the rest */
+  function line(l,{paste=false,slip=0}={}){
+    if(l.on)return;
+    const ind0=l.t.match(/^\s*/)[0];let text=l.t.slice(ind0.length);
+    snap(l.f,put(l,ind0),text?.09:.05,false);
+    if(mist&&!pend&&slip&&Math.random()<slip*mist){const w=wrongify(text);
+      if(w){pend={l,wrong:ind0+w.text,bad:w.bad,right:w.right,gap:3+Math.floor(Math.random()*5),since:0};text=w.text}}
+    type(l,text,{before:ind0,paste});
+  }
+
+  /* HTML: in block style the closing tag appears first and the content goes inside */
+  const htmlAll=doc.html.filter(l=>l.lang==='html'),pairs=block?tagPairs(htmlAll.map(l=>l.t)):new Map();
+  const idx=new Map(htmlAll.map((l,i)=>[l,i]));
+  function htmlLine(l){
+    if(l.on)return;
+    const m=block&&l.t.match(/^(\s*<([a-zA-Z][\w-]*)\b[^<>]*>)([^<]*)(<\/\2>)$/);
+    if(m){                                                   // <h1 ...></h1> closes itself, the text is written between
+      const ind0=m[1].match(/^\s*/)[0],openTag=m[1].slice(ind0.length);
+      snap(l.f,put(l,ind0),.09,false);
+      type(l,openTag,{before:ind0});
+      snap(l.f,put(l,m[1]+m[4]),.16,false).caret=m[1].length;
+      type(l,m[3],{before:m[1],after:m[4]});
+      return;
+    }
+    line(l,{paste:l.t.length>300,slip:l.body&&l.t.length>20&&l.t.length<=300&&!/^\s*<\//.test(l.t)&&!/<svg|<script/.test(l.t)?.08:0});
+    const c=pairs.get(idx.get(l));if(c!==undefined&&!htmlAll[c].on)show(htmlAll[c]);
+  }
+  let file='html';
+  const goTo=to=>{if(file===to)return;const last=steps[steps.length-1];snap(file,last.line,1.2,false).tab=to;file=to};
+
   function typeRule(r){
     if(r.done)return;r.done=true;
-    let base='';
-    const put=v=>{lastPut={i:r.i,t:v};css.set(r.i,v);return cssBefore(r.i)+v.split('\n').length-1};
-    r.text.split('\n').forEach((ln,j)=>{
-      const nl=(j?'\n':''), m=ln.match(/^(\s*[\w-]+:[^#"']*?)(?<![\w.#-])(-?\d*\.?\d+)(px|%|em|rem|deg|s|vh|vw)?(?![\w.])(.*)$/);
+    goTo(cssFile);
+    const L=CSS.get(r),pair=new Map(),st=[];
+    if(block)L.forEach((l,i)=>{const t=l.t.trim();if(t.endsWith('{'))st.push(i);else if(t==='}'){const o=st.pop();if(o!==undefined)pair.set(o,i)}});
+    L.forEach((l,i)=>{
+      if(l.on)return;
+      const ln=l.t,m=ln.match(/^(\s*[\w-]+:[^#"']*?)(?<![\w.#-])(-?\d*\.?\d+)(px|%|em|rem|deg|s|vh|vw)?(?![\w.])(.*)$/);
       if(m&&+m[2]!==0&&Math.random()<tweak){
         const final=+m[2],unit=m[3]||'',dec=(m[2].split('.')[1]||'').length;
-        const start=Math.abs(final)<20&&unit==='px'?50:final*rnd(2,3);
-        type('css',m[1]+start.toFixed(dec)+unit+';',v=>put(base+nl+v));
+        const start=Math.abs(final)<20&&unit==='px'?50:final*rnd(2,3),ind0=ln.match(/^\s*/)[0],pre=m[1].slice(ind0.length);
+        snap(l.f,put(l,ind0),.09,false);
+        type(l,pre+start.toFixed(dec)+unit+';',{before:ind0});
         const tries=[start,...[.6,.3,.12].map(f=>final+(start-final)*f*rnd(.6,1.4)*(Math.random()<.3?-.5:1)),final];
         for(let k=1;k<tries.length;k++){
           const val=k===tries.length-1?m[2]:tries[k].toFixed(dec);
-          snap('css',put(base+nl+m[1]+tries[k-1].toFixed(dec)+unit+';'),.45,false);steps.at(-1).sel=tries[k-1].toFixed(dec)+unit;
-          type('css',val,v=>put(base+nl+m[1]+v+unit+';'));
-          snap('css',put(base+nl+m[1]+val+unit+';'),rnd(.35,.7),false);
+          snap(l.f,put(l,m[1]+tries[k-1].toFixed(dec)+unit+';'),.45,false).sel=tries[k-1].toFixed(dec)+unit;
+          type(l,val,{before:m[1],after:unit+';'});
+          snap(l.f,put(l,m[1]+val+unit+';'),rnd(.35,.7),false);
         }
-        base+=nl+m[1]+m[2]+unit+m[4];put(base);snap('css',put(base),.2,false);
-      }else{
-        let L=ln;
-        if(mist&&!pend&&/^\s+[a-z-]+:\s/.test(ln)&&Math.random()<.1*mist){
-          const w=wrongify(ln);if(w){L=w.text;pend={file:'css',i:r.i,lineIdx:j,bad:w.bad,right:w.right,gap:2+Math.floor(Math.random()*4),since:0}}}
-        type('css',nl+L,v=>put(base+v));base+=nl+L;
-      }
+        snap(l.f,put(l,ln),.2,false);
+      }else line(l,{slip:/^\s+[a-z-]+:\s/.test(ln)?.1:0});
+      const c=pair.get(i);if(c!==undefined&&!L[c].on)show(L[c]);
     });
-    snap('css',put(base),.6,false);
-    cfin.push([r.i,base]);lastPut=null;
-    if(pend&&pend.file==='css'&&pend.i===r.i&&pend.wrong===undefined){pend.wrong=base;pend.fixed=r.text}
+    const last=steps[steps.length-1];snap(last.file,last.line,.45,false);
+    later('css');
     for(const a of rules)if(a.sel.startsWith('@keyframes')&&r.text.includes(a.sel.split(/\s+/)[1]))typeRule(a);
   }
-  typeHtml('<!DOCTYPE html>\n<html>\n');typeHtml('<head>');for(const l of head)typeHtml(l);typeHtml('</head>');typeHtml(open);
-  let file='html';
-  const goTo=to=>{if(file===to)return;const at=steps.at(-1);snap(file,at.line,1.2,false).tab=to;file=to};   // the pointer clicks the other tab
-  const styleRule=r=>{typeRule(r);if(pend&&pend.file==='css'&&pend.wrong!==undefined&&++pend.since>pend.gap)fixNow()};
-  if(dev){const base=rules.filter(r=>isBase(r.sel));if(base.length){goTo('css');base.forEach(styleRule);goTo('html')}}
-  for(const l of lines){
-    typeHtml(l.s,true);if(pend&&pend.file==='html'&&++pend.since>pend.gap)fixNow();
-    if(dev&&l.el){const mine=rules.filter(r=>!r.done&&styles(r.sel,l.el));if(mine.length){goTo('css');mine.forEach(styleRule);goTo('html')}}
+
+  /* the order things are written in */
+  for(const l of top)htmlLine(l);
+  if(dev)rules.filter(r=>isBase(r.sel)).forEach(typeRule);
+  for(const l of [...body,...end]){
+    if(l.on)continue;
+    goTo('html');htmlLine(l);later('html');
+    if(dev&&l.el)rules.filter(r=>!r.done&&styles(r.sel,l.el)).forEach(typeRule);
   }
-  if(pend&&pend.file==='html')fixNow();
-  typeHtml('</body>\n</html>');
-  const rest=rules.filter(r=>!r.done);                           // everything left: media queries, classes scripts add...
-  if(rest.length){goTo('css');rest.forEach(styleRule)}
-  if(pend&&pend.file==='css'&&pend.wrong!==undefined)fixNow();
-  if(js){                                                        // ...and then the JavaScript
-    goTo('js');
-    for(const l of js.split('\n')){const n=jsl.push('')-1;type('js',l,v=>{jsl[n]=v;return n},l.length>200)}
+  if(pend&&pend.l.lang==='html'){goTo('html');fixNow()}
+  rules.forEach(typeRule);
+  if(pend&&pend.l.lang==='css'){goTo(cssFile);fixNow()}
+  if(JS.length){
+    goTo(jsFile);
+    const jp=block?bracePairs(JS.map(l=>l.t)):new Map();
+    JS.forEach((l,i)=>{
+      if(!l.on)line(l,{paste:l.t.length>200});
+      const c=jp.get(i);if(c!==undefined&&!JS[c].on)show(JS[c]);
+    });
   }
-  snap(steps.at(-1).file,steps.at(-1).line,5,false);
+  const last=steps[steps.length-1];snap(last.file,last.line,5,false);
   return steps;
 }
 
@@ -525,11 +599,13 @@ function collectEls(d){
 const PROVIDERS={
   anthropic:{label:'Anthropic',model:'claude-sonnet-5-5'},
   openai:{label:'OpenAI',model:'gpt-4o-mini'},
-  gemini:{label:'Google Gemini',model:'gemini-2.5-flash'},
+  gemini:{label:'Google Gemini',model:'gemini-3.8-flash'},
   openrouter:{label:'OpenRouter',model:'openrouter/auto'},
-  groq:{label:'Groq',model:'meta-llama/llama-4-scout-17b-16e-instruct'},   // the explorer needs a model that can see images
+  groq:{label:'Groq',model:'qwen/qwen3.8-27b'},   // the explorer needs a model that can see images
   custom:{label:'Custom (OpenAI-compatible)',model:''}
 };
+// saved names that no longer work for screenshots are swapped for the current default
+const OLD_MODELS=['gemini-2.5-flash','gemini-2.5-pro','meta-llama/llama-4-scout-17b-16e-instruct','llama-3.1-8b-instant'];
 const EX_SYS='You are testing a web page that someone has just finished coding. You see a screenshot of it in a phone-sized window and a list of its interactive elements with page coordinates. Explore it like a curious visitor so the whole page gets checked: scroll through every section, hover over and click navigation links, menus (including a hamburger menu if the layout shows one), buttons, accordions and form fields, and type into inputs. Do one action at a time. Do not repeat an action. Call "finish" once you have seen everything. Reply with ONLY one JSON object and nothing else, for example {"action":"click","id":12,"note":"opening the menu"}. Fields: action ("hover", "click", "scroll", "type" or "finish"); id (element id from the list, for hover, click and type); scroll_to (page y in pixels, for scroll); text (what to type, for type); note (one short sentence about what you are checking).';
 /* https://host -> https://host/v1/chat/completions ; https://host/v1 -> .../v1/chat/completions */
 function customUrl(base){
@@ -550,19 +626,20 @@ function aiRequest(c,img,info,sys=EX_SYS){
   if(c.provider==='anthropic'){
     H['x-api-key']=c.key;H['anthropic-version']='2023-06-01';H['anthropic-dangerous-direct-browser-access']='true';
     const content=[];if(img)content.push({type:'image',source:{type:'base64',media_type:'image/jpeg',data:img}});content.push({type:'text',text:info});
-    return{url:'https://api.anthropic.com/v1/messages',headers:H,body:{model:c.model,max_tokens:300,system:sys,messages:[{role:'user',content}]}};
+    return{url:'https://api.anthropic.com/v1/messages',headers:H,body:{model:c.model,max_tokens:1024,system:sys,messages:[{role:'user',content}]}};
   }
   if(c.provider==='gemini'){
     H['x-goog-api-key']=c.key;                                          // in a header, never in the URL
     const parts=[];if(img)parts.push({inline_data:{mime_type:'image/jpeg',data:img}});parts.push({text:info});
     return{url:'https://generativelanguage.googleapis.com/v1beta/models/'+encodeURIComponent(c.model.replace(/^models\//,''))+':generateContent',headers:H,
-      body:{contents:[{role:'user',parts}],systemInstruction:{parts:[{text:sys}]},generationConfig:{maxOutputTokens:300}}};
+      body:{contents:[{role:'user',parts}],systemInstruction:{parts:[{text:sys}]},generationConfig:{maxOutputTokens:4096,responseMimeType:'application/json'}}};
   }
   if(c.key)H.authorization='Bearer '+c.key;                             // OpenAI, OpenRouter, Groq and custom servers
   if(c.provider==='openrouter')H['x-title']='VS Vid';
   const content=[{type:'text',text:info}];if(img)content.push({type:'image_url',image_url:{url:'data:image/jpeg;base64,'+img}});
   const body={model:c.model,messages:[{role:'system',content:sys},{role:'user',content:img?content:info}]};
-  body[c.provider==='openai'?'max_completion_tokens':'max_tokens']=300;  // newer OpenAI models reject max_tokens
+  body[c.provider==='openai'||c.provider==='groq'?'max_completion_tokens':'max_tokens']=4096;  // thinking models spend tokens before answering
+  if(c.provider==='groq')body.response_format={type:'json_object'};
   const url={openai:'https://api.openai.com/v1/chat/completions',openrouter:'https://openrouter.ai/api/v1/chat/completions',groq:'https://api.groq.com/openai/v1/chat/completions'}[c.provider]||customUrl(c.baseUrl);
   return{url,headers:H,body};
 }
@@ -577,7 +654,7 @@ function aiText(c,j){
   return typeof ct==='string'?ct:Array.isArray(ct)?ct.map(x=>x&&x.text||'').join(''):'';
 }
 function parseAction(t){
-  t=(t||'').replace(/```(?:json)?/gi,'');const i=t.indexOf('{');
+  t=(t||'').replace(/<think>[\s\S]*?<\/think>/gi,'').replace(/```(?:json)?/gi,'');const i=t.indexOf('{');
   if(i>=0){let d=0,q=false,esc=false;
     for(let k=i;k<t.length;k++){const ch=t[k];
       if(q){if(esc)esc=false;else if(ch==='\\')esc=true;else if(ch==='"')q=false}
@@ -586,20 +663,24 @@ function parseAction(t){
   throw new Error('The AI did not answer with an action');
 }
 function normAction(o){
-  const a=String(o.action||'').toLowerCase(),n=v=>v==null||v===''?undefined:Math.round(+v);
-  return{action:['hover','click','scroll','type','finish','tap','drag','key','wait'].includes(a)?a:'scroll',x:n(o.x),y:n(o.y),x2:n(o.x2),y2:n(o.y2),key:o.key,id:n(o.id),scroll_to:n(o.scroll_to),text:o.text==null?undefined:String(o.text),note:o.note};
+  const a=String(o.action||'').toLowerCase(),spot=o.spot==null?undefined:Math.round(+o.spot),n=v=>v==null||v===''?undefined:Math.round(+v);
+  return{action:['hover','click','scroll','type','finish','tap','drag','key','wait'].includes(a)?a:'scroll',spot,x:n(o.x),y:n(o.y),x2:n(o.x2),y2:n(o.y2),key:o.key,id:n(o.id),scroll_to:n(o.scroll_to),text:o.text==null?undefined:String(o.text),note:o.note};
 }
 async function aiCall(c,img,info,sys){
   const bad=aiProblem(c);if(bad)throw new Error(bad);
   const q=aiRequest(c,img,info,sys),scrub=m=>c.key?String(m).split(c.key).join('…'):String(m);
-  let r;try{r=await net(q.url,{method:'POST',headers:q.headers,body:JSON.stringify(q.body),timeout:60000})}catch(e){throw new Error(scrub(e.message))}
+  const send=()=>net(q.url,{method:'POST',headers:q.headers,body:JSON.stringify(q.body),timeout:60000});
+  let r;try{r=await send();
+    if(r.status===400&&q.body.response_format){delete q.body.response_format;r=await send()}   // some models refuse JSON mode
+    if(r.status===429||r.status===503){await new Promise(ok=>setTimeout(ok,8000));r=await send()}   // busy or rate limited: wait, try once more
+  }catch(e){throw new Error(scrub(e.message))}
   let j;try{j=JSON.parse(new TextDecoder().decode(r.bytes))}catch{throw new Error('The server sent something unreadable (status '+r.status+')')}
   if(r.status>=400){const e=j.error;throw new Error(scrub((e&&(e.message||(typeof e==='string'&&e)))||j.message||('API error '+r.status)))}
   return aiText(c,j);
 }
 const askAI=async(c,img,info)=>parseAction(await aiCall(c,img,info));
-async function aiTest(c){   // a tiny text-only request: checks the key, the model name and the answer format
-  const t=await aiCall(c,null,'Test. Answer with exactly this JSON and nothing else: {"action":"finish"}');
+async function aiTest(c,img=null){   // checks the key, the model name, that it takes a picture, and the answer format
+  const t=await aiCall(c,img,'Test. Answer with exactly this JSON and nothing else: {"action":"finish"}');
   parseAction(t);return true;
 }
 /* the loop: look, ask, work out what happens, and write it down as a timeline the recording plays back */
@@ -775,11 +856,13 @@ async function liveImage(){
   if(LIVE.dom)x.drawImage(LIVE.dom,0,0,860,932);
   return LIVE.cv;
 }
-const LIVE_SYS='You are testing a running web app shown in a screenshot that is 860 by 932 pixels. Explore it like a curious user: find the main button, open what it opens, try tabs, type into fields, submit, go back, and drag to rotate or swipe if it looks like a 3D scene or a game. Do one action at a time and do not repeat yourself. Reply with ONLY one JSON object: {"action":"tap","x":430,"y":400,"note":"..."} . action is "tap" (x,y), "drag" (x,y,x2,y2), "type" (text; tap the field first), "key" (key, for example "Enter" or "ArrowUp"), "scroll" (scroll_to), "wait" or "finish". Coordinates are pixels in the screenshot. A list of places that look clickable is given; prefer those for tap.';
+const LIVE_SYS='You are testing a running web app shown in a screenshot that is 860 by 932 pixels. Explore it like a curious user: find the main button, open what it opens, try tabs, type into fields, submit, go back, and drag to rotate or swipe if it looks like a 3D scene or a game. Do one action at a time and do not repeat yourself. You get a numbered list of places that can be clicked. Reply with ONLY one JSON object, for example {"action":"tap","spot":2,"note":"..."} . action is "tap" (spot number from the list, or x,y), "drag" (x,y,x2,y2), "type" (text; tap the field first), "key" (key, for example "Enter" or "ArrowUp"), "scroll" (scroll_to), "wait" or "finish". Coordinates are pixels in the screenshot. A list of places that look clickable is given; prefer those for tap.';
 /* plays one action into the plan and, at the same moments, into the running page. Times match, so the recording repeats it. */
 function liveEvents(a,T){
+  if(a.action==='click')a={...a,action:'tap'};
   const c=(v,m)=>Math.max(1,Math.min(m,Math.round(Number.isFinite(+v)?+v:m/2))),x=c(a.x,859),y=c(a.y,931),ev=[];
-  if(a.action==='tap'){ev.push({t:T,type:'move',x,y,dur:.8},{t:T+.9,type:'down',x,y},{t:T+1,type:'up',x,y});T+=4.1}
+  if(a.action==='hover'){ev.push({t:T,type:'move',x,y,dur:.8});T+=2}
+  else if(a.action==='tap'){ev.push({t:T,type:'move',x,y,dur:.8},{t:T+.9,type:'down',x,y},{t:T+1,type:'up',x,y});T+=4.1}
   else if(a.action==='drag'){const x2=c(a.x2,859),y2=c(a.y2,931);ev.push({t:T,type:'move',x,y,dur:.7},{t:T+.8,type:'down',x,y},{t:T+.8,type:'drag',x,y,x2,y2,dur:1.4},{t:T+2.25,type:'up',x:x2,y:y2});T+=3.3}
   else if(a.action==='type'){const s=String(a.text||'hello').slice(0,22);for(let k=1;k<=s.length;k++){ev.push({t:T,type:'text',text:s.slice(0,k)});T+=.13}T+=1.2}
   else if(a.action==='key'){ev.push({t:T,type:'key',key:String(a.key||'Enter').slice(0,20)});T+=1.6}
@@ -806,7 +889,7 @@ async function liveRun(ev,len){
 }
 /* plan the tour: with an AI, or without one by trying what looks clickable */
 async function liveTour(cfg,say){
-  const plan=[],hist=[];let T=1,warn='';const tried=[];
+  const plan=[],hist=[];let T=1,warn='',fails=0;const tried=[];
   const steps=cfg?cfg.steps:5;
   for(let n=0;n<steps;n++){
     say(cfg?`AI is testing the running page… step ${n+1} of ${steps}`:`Looking around the running page… ${n+1} of ${steps}`);
@@ -815,9 +898,11 @@ async function liveTour(cfg,say){
     if(cfg){
       try{
         const pic=(await liveImage()).toDataURL('image/jpeg',.75).split(',')[1];
-        const info=`Step ${n+1} of ${steps}. Places that look clickable (x,y text):\n`+(sp.map(s=>`${s.x},${s.y} ${s.text}`).join('\n')||'none found')+'\nDone so far: '+(hist.join('; ')||'nothing yet')+'.';
+        const info=`Step ${n+1} of ${steps}. Places that look clickable (x,y text):\n`+(sp.map((s,i)=>`${i+1}. at ${s.x},${s.y} ${s.text}`).join('\n')||'none found')+'\nDone so far: '+(hist.join('; ')||'nothing yet')+'.';
         a=parseAction(await aiCall(cfg,pic,info,LIVE_SYS));
-      }catch(e){warn=e.message;cfg=null}
+        const hit=sp[a.spot-1];if(hit){a.x=hit.x;a.y=hit.y}
+        if((a.action==='tap'||a.action==='click')&&(a.x==null||a.y==null))a=null;
+      }catch(e){warn=e.message;if(++fails>=2)cfg=null}
     }
     if(a&&a.action==='finish')break;
     if(!a){const s=sp.find(s=>!tried.some(p=>Math.hypot(p.x-s.x,p.y-s.y)<30));
@@ -916,7 +1001,7 @@ let TS=1.6,MONO='27px Consolas,Menlo,"Droid Sans Mono",monospace',UI='20px sans-
 const setSize=k=>{TS=k;MONO=Math.round(17*k)+'px Consolas,Menlo,"Droid Sans Mono",monospace';UI=Math.round(17*Math.min(k,1.25))+'px sans-serif'};
 function box(x,y,w,h,c){g.fillStyle=c;g.fillRect(x,y,w,h)}
 function text(s,x,y,c='#ddd',f=UI){g.fillStyle=c;g.font=f;g.fillText(s,x,y);return x+g.measureText(s).width}
-const FNAME={html:'index.html',css:'style.css',js:'script.js'},FILES=s=>s.hasJs?['html','css','js']:['html','css'];
+const FNAME={html:'index.html',css:'style.css',js:'script.js'},FILES=s=>s.files;
 function toks(line,file){const out=[];
   if(file==='js'){
     const re=/(\/\/.*$|\/\*.*?(?:\*\/|$)|^\s*\*.*$)|("(?:\\.|[^"\\])*"?|'(?:\\.|[^'\\])*'?|`(?:\\.|[^`\\])*`?)|\b(const|let|var|function|return|if|else|for|while|of|in|new|class|import|export|from|async|await|try|catch|throw|this|null|true|false|switch|case|break|continue)\b|(\b\d+(?:\.\d+)?\b)|([A-Za-z_$][\w$]*(?=\())|([A-Za-z_$][\w$]*|\s+|.)/g;
@@ -984,8 +1069,8 @@ function draw(s,t){
   FILES(s).forEach((f,i)=>{const n=FNAME[f],on=s.file===f,tx=CX+i*TWd;
     if(on){box(tx,38,TWd-2,42,'#1e1e1e');box(tx,38,TWd-2,2,'#007acc')}
     text(n,tx+14,60,on?'#fff':'#aaa')});
-  const all=s[s.file].split('\n'),gx=CX+12,cx=gx+Math.round(FSZ*2.3),maxW=1050-cx,base=80+Math.round(LH*.62);
-  const Ls=all.map((l,i)=>layoutLine(l,s.file,i===s.line?s.sel:'',maxW));
+  const all=s.view.split('\n'),gx=CX+12,cx=gx+Math.round(FSZ*2.3),maxW=1050-cx,base=80+Math.round(LH*.62);
+  const Ls=all.map((l,i)=>layoutLine(l,s.langs[i]||s.file,i===s.line?s.sel:'',maxW));
   let acc=0;const start=Ls.map(L=>{const a=acc;acc+=L.rows.length;return a});
   const cl=Math.max(0,Math.min(s.line,all.length-1)),curRow=(start[cl]||0)+(Ls[cl]?Ls[cl].endRow:0);
   const dtt=Math.min(.1,Math.max(0,t-LAST));LAST=t;
@@ -1009,7 +1094,7 @@ function draw(s,t){
     const n=s.sug.items.length,w=330,h=n*30+8,x=Math.min(curX,1050-w),y=curY+LH*.6+h>1045?curY-LH*.6-h:curY+LH*.6;
     box(x-1,y-1,w+2,h+2,'#454545');box(x,y,w,h,'#252526');
     s.sug.items.forEach((it,i)=>{const ry=y+4+i*30;if(!i)box(x+2,ry,w-4,30,'#04395e');
-      text(KIND[s.file],x+10,ry+16,'#75beff','18px monospace');
+      text(KIND[s.langs[s.line]||s.file],x+10,ry+16,'#75beff','18px monospace');
       const k=it.toLowerCase().startsWith(s.sug.items[0].slice(0,s.sug.n).toLowerCase())?s.sug.n:0;
       const nx=text(it.slice(0,k),x+38,ry+16,'#2aaaff','19px monospace');text(it.slice(k),nx,ry+16,'#ddd','19px monospace')});
   }
@@ -1026,13 +1111,15 @@ function aiLoad(){const p=$('aiProv').value;
   $('aiKey').value=ls('aiKey_'+p)||'';$('aiModel').value=ls('aiModel_'+p)||'';$('aiModel').placeholder=PROVIDERS[p].model||'model name';
   $('aiBaseRow').style.display=p==='custom'?'':'none'}
 function aiCfg(){const p=$('aiProv').value;
-  return{provider:p,key:$('aiKey').value.trim(),model:$('aiModel').value.trim()||PROVIDERS[p].model,baseUrl:$('aiBase').value.trim(),steps:+$('aiSteps').value}}
+  const m=$('aiModel').value.trim();
+  return{provider:p,key:$('aiKey').value.trim(),model:!m||OLD_MODELS.includes(m)?PROVIDERS[p].model:m,baseUrl:$('aiBase').value.trim(),steps:+$('aiSteps').value}}
 (function(){
   const p=ls('aiProv');if(p&&PROVIDERS[p])$('aiProv').value=p;
   $('base').value=ls('base')||'';$('aiBase').value=ls('aiBase')||'';if(ls('aiSteps'))$('aiSteps').value=ls('aiSteps');
   aiLoad();
   if(ls('mode'))$('mode').value=ls('mode');
   if(ls('order'))$('order').value=ls('order');
+  for(const i of ['block','files']){if(ls(i))$(i).value=ls(i);$(i).addEventListener('change',()=>lset(i,$(i).value))}
   $('order').addEventListener('change',()=>lset('order',$('order').value));
   $('mode').addEventListener('change',()=>lset('mode',$('mode').value));
   $('base').addEventListener('change',()=>lset('base',$('base').value));
@@ -1048,7 +1135,7 @@ function aiCfg(){const p=$('aiProv').value;
   $('aiTestBtn').onclick=async()=>{const c=aiCfg(),bad=aiProblem(c);if(bad){$('aimsg').textContent=bad+'.';return}
     lset('aiKey_'+c.provider,c.key);lset('aiModel_'+c.provider,$('aiModel').value.trim());lset('aiBase',c.baseUrl);
     $('aimsg').textContent='Testing…';$('aiTestBtn').disabled=true;
-    try{await aiTest(c);$('aimsg').textContent='It works: '+PROVIDERS[c.provider].label+' answered using '+c.model+'.'}catch(e){$('aimsg').textContent='Did not work: '+e.message}
+    try{const p=document.createElement('canvas');p.width=p.height=64;p.getContext('2d').fillRect(8,8,48,48);await aiTest(c,p.toDataURL('image/jpeg').split(',')[1]);$('aimsg').textContent='It works: '+PROVIDERS[c.provider].label+' answered using '+c.model+'.'}catch(e){$('aimsg').textContent='Did not work: '+e.message}
     $('aiTestBtn').disabled=false};
 })();
 $('assets').onchange=async()=>{
@@ -1062,12 +1149,12 @@ $('stop').onclick=()=>stopNow=true;
 $('go').onclick=async()=>{
   if(!window.MediaRecorder||!cv.captureStream){$('msg').textContent='This browser cannot record video. Try Chrome.';return}
   const ac=new AudioContext();ac.resume();$('go').disabled=true;
-  const say=m=>{$('msg').textContent=m};
+  const say=m=>{$('msg').textContent=m};const aiSay=m=>{say(m);$('aimsg').textContent=m};$('aimsg').textContent='';
   try{const miss=await loadAssets($('src').value,{base:$('base').value,say});
     $('amsg').textContent=miss.length?`${miss.length} file(s) could not be loaded, for example ${miss.slice(0,2).join(' and ')}`:(ASSETS.size||PICKED.size?'Fonts, icons and images loaded.':'');
   }catch(e){say('Could not load fonts and images: '+e.message)}
   const mode=$('mode').value,speed=+$('speed').value,parsed=parse($('src').value);
-  let steps=script(parsed,speed,mode==='explore'?0:+$('tweak').value,mode==='explore'?0:+$('mist').value,mode!=='explore'&&$('order').value==='dev');
+  let steps=script(parsed,speed,mode==='explore'?0:+$('tweak').value,mode==='explore'?0:+$('mist').value,mode!=='explore'&&$('order').value==='dev',{embed:$('files').value==='embed',block:mode!=='explore'&&$('block').value==='1'});
   if(mode==='explore')steps=[finishedStep(steps)];          // no typing: start on the finished page
   const typed=planTiming(mode,steps).typed;
   setSize(+$('tsz').value||1.6);
@@ -1083,7 +1170,8 @@ $('go').onclick=async()=>{
       img=await liveImage();
       LIVE.plan=r.plan;LIVE.i=0;LIVE.on=true;sd.total=r.total;
       const probs=LIVE.errors.length?' The page reported: '+LIVE.errors[0]:'';
-      say((r.warn?'The AI stopped: '+r.warn+'. ':'')+'Recording the running page.'+probs);
+      if(r.warn)$('aimsg').textContent='The AI had a problem: '+r.warn;
+      say((r.warn?'The AI had a problem: '+r.warn+'. ':'')+'Recording the running page.'+probs);
     }catch(e){LIVE.on=false;liveStop();say('Could not run the page: '+e.message)}
   }
   if(!LIVE.on&&mode!=='code'&&$('aiOn').checked){
@@ -1092,8 +1180,8 @@ $('go').onclick=async()=>{
     else try{
       const r=await explore(steps.at(-1),cfg,say);
       if(r.plan.length){EX.plan=r.plan;EX.total=r.total;EX.on=true;sd.total=r.total}
-      if(r.warn)say('The AI stopped early: '+r.warn);
-    }catch(e){EX.on=false;say('The AI explorer failed: '+e.message+'. Recording without it.')}
+      if(r.warn)aiSay('The AI stopped early: '+r.warn);
+    }catch(e){EX.on=false;aiSay('The AI explorer failed: '+e.message+'. Recording without it.')}
   }
   sd.total=planTiming(mode,steps,sd.total,!!EX.plan||LIVE.on).post;
   if(LIVE.on&&mode==='code')sd.total=6;
