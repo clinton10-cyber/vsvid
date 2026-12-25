@@ -773,12 +773,33 @@ function liveAgent(){
   const at=(x,y)=>document.elementFromPoint(x,y)||document.body;
   function ev(type,x,y,el){const C=type.startsWith('pointer')?PointerEvent:MouseEvent;
     el.dispatchEvent(new C(type,{bubbles:true,cancelable:true,composed:true,view:window,clientX:x,clientY:y,screenX:x,screenY:y,button:0,buttons:down&&!/up|click/.test(type)?1:0,pointerId:1,pointerType:'mouse',isPrimary:true}))}
+  /* real :hover cannot be faked by events, so the page's hover rules are pointed at a class the helper switches on */
+  const seen=new WeakMap();
+  const touch=t=>t.replace(/\(\s*(any-)?hover\s*:\s*hover\s*\)/g,'(min-width:0px)');
+  function patch(list){for(const r of list){
+    try{if(r.media&&/hover/.test(r.media.mediaText))r.media.mediaText=touch(r.media.mediaText)}catch(e){}
+    if(r.selectorText&&r.selectorText.includes(':hover'))r.selectorText=r.selectorText.replace(/:hover/g,'.vsv-h');
+    if(r.cssRules&&r.cssRules.length)patch(r.cssRules);
+    if(r.styleSheet)sheet(r.styleSheet)}}
+  function sheet(sh){
+    let rules;
+    try{rules=sh.cssRules}catch(e){                        // a stylesheet from a CDN: read its text instead
+      if(sh.href&&!seen.has(sh)){seen.set(sh,-1);fetch(sh.href).then(r=>r.text()).then(t=>{const st=document.createElement('style');
+        st.textContent=t.replace(/url\((['"]?)(?!data:)([^'")]+)\1\)/g,(m,q,u)=>'url("'+new URL(u,sh.href).href+'")');
+        if(sh.ownerNode){sh.ownerNode.after(st);sh.disabled=true}}).catch(()=>{})}
+      return}
+    if(seen.get(sh)===rules.length)return;
+    seen.set(sh,rules.length);patch(rules);
+  }
   function hover(el,x,y){
+    for(const sh of document.styleSheets)sheet(sh);
     if(el===over)return;
     const chain=n=>{const a=[];for(;n&&n.nodeType===1;n=n.parentElement)a.push(n);return a},was=chain(over),now=chain(el);
     const quiet=(type,n,C)=>n.dispatchEvent(new C(type,{clientX:x,clientY:y,view:window,pointerType:'mouse'}));
     if(over){ev('pointerout',x,y,over);ev('mouseout',x,y,over)}
     for(const n of was)if(!now.includes(n)){quiet('pointerleave',n,PointerEvent);quiet('mouseleave',n,MouseEvent)}
+    for(const n of was)if(!now.includes(n))n.classList.remove('vsv-h');
+    for(const n of now)n.classList.add('vsv-h');
     ev('pointerover',x,y,el);ev('mouseover',x,y,el);
     for(const n of now.reverse())if(!was.includes(n)){quiet('pointerenter',n,PointerEvent);quiet('mouseenter',n,MouseEvent)}
     over=el;
@@ -816,6 +837,12 @@ function liveAgent(){
     live.forEach((e,i)=>{const d=dead[i];if(!d)return;d.setAttribute('value',e.value);if(e.tagName==='TEXTAREA')d.textContent=e.value;e.checked?d.setAttribute('checked',''):d.removeAttribute('checked')});
     copy.querySelectorAll('script,noscript').forEach(e=>e.remove());
     copy.querySelectorAll('canvas').forEach(e=>e.style.visibility='hidden');
+    // the picture cannot load stylesheets, and <style> text does not show rules changed in memory: write out the live rules
+    let css='';
+    for(const sh of [...document.styleSheets,...(document.adoptedStyleSheets||[])]){sheet(sh);if(sh.disabled)continue;
+      try{const t=[...sh.cssRules].map(r=>r.cssText).join('\n');css+=(sh.media&&sh.media.mediaText?'@media '+sh.media.mediaText+'{'+t+'}':t)+'\n'}catch(e){}}
+    copy.querySelectorAll('style,link[rel~="stylesheet"]').forEach(e=>e.remove());
+    const rulesEl=document.createElement('style');rulesEl.textContent=css;(copy.querySelector('head')||copy).appendChild(rulesEl);
     const st=document.createElement('style');st.textContent='*{animation-play-state:paused!important;animation-delay:-60s!important;transition:none!important}'+(layers.length?'html,body{background:transparent!important}':'')+(scrollY?'body{transform:translateY('+(-scrollY)+'px)}':'');
     (copy.querySelector('head')||copy).appendChild(st);
     return{layers,bg,xml:new XMLSerializer().serializeToString(copy),errors:errors.slice(),scrollY:Math.round(scrollY),pageH:document.documentElement.scrollHeight};
