@@ -77,8 +77,8 @@ h1 { color: white; font-size: 34px; margin: 0 0 12px; }
     <label>Typing order <select id="order"><option value="dev" selected>Like a developer</option><option value="file">File by file</option></select></label>
     <label>Writing style <select id="block"><option value="1" selected>Block (close first)</option><option value="0">Straight</option></select></label>
     <label>Files <select id="files"><option value="sep" selected>Separate files</option><option value="embed">One HTML file</option></select></label>
-    <label>Typing speed <select id="speed"><option value="25">Slow</option><option value="50" selected>Normal</option><option value="100">Fast</option><option value="220">Very fast</option></select></label>
-    <label>Value tweaking <select id="tweak"><option value="0">Off</option><option value="0.2">A little</option><option value="0.45" selected>Often</option><option value="1">Every number</option></select></label>
+    <label>Typing speed <select id="speed"><option value="8">Real person</option><option value="14" selected>Normal</option><option value="30">Fast</option><option value="80">Very fast</option></select></label>
+    <label>Value tweaking <select id="tweak"><option value="0">Off</option><option value="0.12" selected>A little</option><option value="0.45">Often</option><option value="1">Every number</option></select></label>
     <label>Human mistakes <select id="mist"><option value="0">Off</option><option value="0.6" selected>A few</option><option value="1">Often</option></select></label>
     <label>Text size <select id="tsz"><option value="1.6" selected>Large (easy to read)</option><option value="1.3">Medium</option><option value="1">Small</option></select></label>
     <label>Quality <select id="res"><option value="1280">720p</option><option value="1920">1080p (strong device)</option></select></label>
@@ -287,6 +287,29 @@ function script({rules,lines,open,head=[],js='',module=false},speed,tweak,mist=0
     return text.split(bad).length===2?{text,bad,right:w}:null;
   }
   const jsWords=new Set(js.match(/[A-Za-z_]\w{4,}/g)||[]);
+  /* a person's rhythm: quick inside familiar words, slower at a new word, capital, number or symbol, a pace that
+     drifts, uneven gaps and now and then a moment's thought */
+  let tempo=1;
+  const gauss=()=>Math.sqrt(-2*Math.log(1-Math.random()))*Math.cos(6.2832*Math.random());
+  const calm=Math.min(1,Math.sqrt(14/speed));                  // pauses shrink on the fast settings
+  function beat(text,i){
+    const c=text[i-1],p=text[i-2]||' ';
+    tempo=Math.max(.7,Math.min(1.5,tempo*Math.exp((Math.random()-.5)*.1)+(1-tempo)*.04));
+    let k=/[a-z]/.test(c)&&/[a-z]/.test(p)?.7:/\s/.test(p)?1.5:1;
+    if(/[A-Z0-9]/.test(c))k=1.6;
+    if(/[{}()\[\]<>;:="'`#\/\\|&*+%$!_-]/.test(c))k=1.75;
+    let d=k*tempo*Math.exp(gauss()*.4)/speed;
+    if(/[\s.(:]/.test(p)&&Math.random()<.03)d+=rnd(.25,.8)*calm;
+    return d;
+  }
+  /* the pause before starting a line: longer before a new block, sometimes to read back */
+  function think(l,text){
+    if(!text)return .08;
+    let d=rnd(.15,.45);
+    if(/\{\s*$|^(const|let|function|async|class|if|for|<(section|header|main|div|script|style))\b/.test(text))d=rnd(.45,1.1);
+    if(Math.random()<.06)d+=rnd(.9,2);
+    return d*calm;
+  }
   /* type `text` into a line; `before` and `after` are already there (an auto-closed tag) */
   function type(l,text,{before='',after='',paste=false}={}){
     const lang=l.lang,set=v=>put(l,before+v+after);
@@ -298,7 +321,7 @@ function script({rules,lines,open,head=[],js='',module=false},speed,tweak,mist=0
     for(let i=1;i<=text.length;i++){
       while(i<text.length&&/\s/.test(text[i-1])&&/\s/.test(text[i]))i++;
       const ch=text[i-1];
-      if(spots.has(i-1))hint={a:i-1,w:spots.get(i-1),take:Math.random()<.65,at:2+(Math.random()<.5?1:0)};
+      if(spots.has(i-1))hint={a:i-1,w:spots.get(i-1),take:Math.random()<.4,at:2+(Math.random()<.5?1:0)};
       if(hint&&i>=hint.a+hint.w.length)hint=null;
       if(P&&!hint&&cool<=0&&i>2&&i<text.length-1&&NB[ch]&&/[a-z]/.test(text[i-2])&&Math.random()<P){
         const good=text.slice(0,i-1);let typed=pick(NB[ch]);
@@ -310,10 +333,10 @@ function script({rules,lines,open,head=[],js='',module=false},speed,tweak,mist=0
         cool=8;
       }
       cool--;
-      const st=step(text.slice(0,i),rnd(.5,1.6)/speed+(Math.random()<.01?rnd(.2,.6):0),true);
+      const st=step(text.slice(0,i),beat(text,i),true);
       if(hint&&i-hint.a>=1){
         st.sug={items:suggest(lang,hint.w,lang==='js'?jsWords:null),n:i-hint.a};
-        if(hint.take&&i-hint.a===hint.at){st.d+=rnd(.22,.4);i=hint.a+hint.w.length-1;hint=null}
+        if(hint.take&&i-hint.a===hint.at){st.d+=rnd(.25,.55);i=hint.a+hint.w.length-1;hint=null}
       }
     }
   }
@@ -332,7 +355,7 @@ function script({rules,lines,open,head=[],js='',module=false},speed,tweak,mist=0
   function line(l,{paste=false,slip=0}={}){
     if(l.on)return;
     const ind0=l.t.match(/^\s*/)[0];let text=l.t.slice(ind0.length);
-    snap(l.f,put(l,ind0),text?.09:.05,false);
+    snap(l.f,put(l,ind0),think(l,text),false);
     if(mist&&!pend&&slip&&Math.random()<slip*mist){const w=wrongify(text);
       if(w){pend={l,wrong:ind0+w.text,bad:w.bad,right:w.right,gap:3+Math.floor(Math.random()*5),since:0};text=w.text}}
     type(l,text,{before:ind0,paste});
