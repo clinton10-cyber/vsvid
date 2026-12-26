@@ -159,7 +159,8 @@ class Bridge(private val a: Activity) {
             val outMp4 = File(a.cacheDir, "vsvid-out.mp4")
             val c = WebmConvert(a)
             converter = c
-            c.start(input, outMp4, { p -> phase("Converting WebM to MP4… $p%") }) { err, silent ->
+            val t0 = android.os.SystemClock.elapsedRealtime()
+            c.start(input, outMp4, { p -> progress(p, (android.os.SystemClock.elapsedRealtime() - t0) / 1000, outMp4.length()) }) { err, silent ->
                 converter = null
                 converting = false
                 if (err != null) report(false, "Could not convert to MP4: $err")
@@ -240,6 +241,12 @@ class Bridge(private val a: Activity) {
                 report(true, "the place you chose")
             } catch (e: Exception) { report(false, "Could not save to the chosen place: " + describe(e)) }
         }.start()
+    }
+
+    /** percent (or -1 when unknown), seconds spent so far, bytes of MP4 written so far */
+    private fun progress(p: Int, secs: Long, bytes: Long) {
+        val js = "window.__convProgress&&window.__convProgress($p,$secs,$bytes)"
+        a.runOnUiThread { (a as? MainActivity)?.web?.evaluateJavascript(js, null) }
     }
 
     private fun phase(msg: String) {

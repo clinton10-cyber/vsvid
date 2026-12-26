@@ -68,7 +68,9 @@ class WebmConvert(private val context: Context) {
         val tick = object : Runnable {
             override fun run() {
                 if (!ticking || transformer !== t) return
-                if (t.getProgress(holder) == Transformer.PROGRESS_STATE_AVAILABLE) onProgress(holder.progress.coerceIn(0, 99))
+                // A WebM made by the browser has no length stored, so Android cannot give a percent: report -1 and the page shows a moving bar instead
+                val known = t.getProgress(holder) == Transformer.PROGRESS_STATE_AVAILABLE
+                onProgress(if (known) holder.progress.coerceIn(0, 99) else -1)
                 handler.postDelayed(this, 400)
             }
         }
