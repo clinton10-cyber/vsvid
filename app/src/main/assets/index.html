@@ -121,7 +121,7 @@ h1 { color: white; font-size: 34px; margin: 0 0 12px; }
 <section class="card preview"><canvas id="cv" width="1280" height="720"></canvas></section>
 <iframe id="fr" sandbox="allow-same-origin" style="position:fixed;left:-9999px;width:860px;height:932px" title="preview"></iframe>
 <script>
-const $=id=>document.getElementById(id), cv=$('cv'), g=cv.getContext('2d');
+const $=id=>document.getElementById(id), cv=$('cv');let g=cv.getContext('2d');
 const rnd=(a,b)=>a+Math.random()*(b-a);
 
 /* ---------- parse the pasted file ---------- */
@@ -929,7 +929,7 @@ async function liveImage(){
   if(!LIVE.cv){LIVE.cv=document.createElement('canvas');LIVE.cv.width=860;LIVE.cv.height=932}
   if(s.xml!==LIVE.xml){
     const im=new Image(),ok=await new Promise(r=>{im.onload=()=>r(true);im.onerror=()=>r(false);im.src='data:image/svg+xml;charset=utf-8,'+encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" width="860" height="932"><foreignObject width="100%" height="100%">${s.xml}</foreignObject></svg>`)});
-    LIVE.xml=s.xml;LIVE.dom=ok?im:null;
+    LIVE.xml=s.xml;if(ok)LIVE.dom=im;       // a picture that fails to draw keeps the last good one
   }
   const x=LIVE.cv.getContext('2d');x.fillStyle=s.bg;x.fillRect(0,0,860,932);
   for(const l of s.layers){x.drawImage(l.bmp,l.x,l.y,l.w,l.h);l.bmp.close&&l.bmp.close()}
@@ -1177,12 +1177,19 @@ function planTiming(mode,steps,tour=0,hasPlan=false){
   const post=mode==='code'?2.5:mode==='explore'&&!hasPlan?Math.max(tour,8):tour;
   return{typed,post};
 }
-/* exploring only: the preview window fills the height of the video, centred, instead of the editor */
-function focusPreview(){
+/* exploring only: the preview window fills the height of the video, centred. The editor is drawn on a canvas that is
+   never recorded, and only the preview part is copied, so no frame can ever show the code. */
+let back=null;
+function present(s,t,mode){
+  if(mode!=='explore'){draw(s,t);return}
+  if(!back)back=document.createElement('canvas');
+  if(back.width!==cv.width||back.height!==cv.height){back.width=cv.width;back.height=cv.height}
+  const screen=g;g=back.getContext('2d');
+  try{draw(s,t)}finally{g=screen}
   const k=cv.width/1920,w=860*1080/1014,x=(1920-w)/2;
   g.setTransform(k,0,0,k,0,0);
-  g.drawImage(cv,1060*k,38*k,860*k,1014*k,x,0,w,1080);
   g.fillStyle='#14161c';g.fillRect(0,0,x,1080);g.fillRect(x+w,0,1920-x-w,1080);
+  g.drawImage(back,1060*k,38*k,860*k,1014*k,x,0,w,1080);
 }
 /* ---------- the editor around the code: our own drawing of a professional code editor ---------- */
 function pill(x,y,w,h,r,fill,line){g.beginPath();g.moveTo(x+r,y);g.arcTo(x+w,y,x+w,y+h,r);g.arcTo(x+w,y+h,x,y+h,r);g.arcTo(x,y+h,x,y,r);g.arcTo(x,y,x+w,y,r);g.closePath();g.fillStyle=fill;g.fill();if(line){g.strokeStyle=line;g.lineWidth=1;g.stroke()}}
@@ -1401,7 +1408,7 @@ $('go').onclick=async()=>{
   const rec=new MediaRecorder(stream,{mimeType:mime,videoBitsPerSecond:cv.width>=1920?14e6:9e6}),chunks=[];
   rec.ondataavailable=e=>chunks.push(e.data);
   rec.onstop=()=>{POST=false;PS=0;LIVE.on=false;liveStop();blob=new Blob(chunks,{type:mime});$('go').disabled=false;$('stop').disabled=true;$('save').disabled=false;$('pbar').style.width='100%';window.VSVid&&VSVid.recording(false);$('msg').textContent='Done. Tap Save video.';ac.close()};
-  draw(steps[0],0);if(mode==='explore')focusPreview();rec.start(1000);
+  present(steps[0],0,mode);rec.start(1000);
   const t0=performance.now();let i=0,end=steps[0].d,lastClick=0,logoStart=0;
   let lag=0,lastPrev=-1;
   (function frame(){
@@ -1411,7 +1418,7 @@ $('go').onclick=async()=>{
       let typedNow=false;if(t>end&&i<steps.length-1){end+=steps[++i].d;typedNow=steps[i].key;if(t>end&&i<steps.length-1){lag+=t-end;t=end}}
       POST=t>=total;if(POST&&LIVE.on)liveStep(t-total,t);else if(POST&&EX.plan)exStep(t-total,t);else PS=POST&&mode!=='code'?scrollAt(t-total,sd.D):0;
       if(typedNow&&t-lastClick>.07){const b=ac.createBufferSource();b.buffer=noise;b.connect(out);b.start();lastClick=t}
-      if(POST&&LIVE.on){if(!LIVE.busy){LIVE.busy=true;liveImage().then(c=>{img=c}).catch(()=>{}).finally(()=>{LIVE.busy=false})}}else if(POST||t-lastPrev>.15){lastPrev=t;renderPreview(steps[i],t)}draw(steps[i],t);if(mode==='explore')focusPreview();
+      if(POST&&LIVE.on){if(!LIVE.busy){LIVE.busy=true;liveImage().then(c=>{img=c}).catch(()=>{}).finally(()=>{LIVE.busy=false})}}else if(POST||t-lastPrev>.15){lastPrev=t;renderPreview(steps[i],t)}present(steps[i],t,mode);
       $('msg').textContent=`Recording ${Math.floor(t)}s of ${Math.ceil(total+sd.total)}s`;$('pbar').style.width=Math.min(100,t/(total+sd.total)*100)+'%';
     }else if(logo){
       if(!logoStart){logoStart=t;logo.play?.()}
