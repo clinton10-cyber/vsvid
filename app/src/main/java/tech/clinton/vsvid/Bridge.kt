@@ -39,7 +39,7 @@ class Bridge(private val a: Activity) {
     @JavascriptInterface
     fun http(id: Int, method: String, url: String, headers: String, body: String) {
         Thread {
-            var status = 0; var mime = ""; var b64 = ""; var err = ""
+            var status = 0; var mime = ""; var b64 = ""; var err = ""; var finalUrl = url
             try {
                 if (!url.startsWith("https://") && !url.startsWith("http://")) throw IllegalArgumentException("Only http and https links are allowed")
                 val c = java.net.URL(url).openConnection() as java.net.HttpURLConnection
@@ -49,12 +49,13 @@ class Bridge(private val a: Activity) {
                 if (headers.isNotBlank()) { val h = JSONObject(headers); val it = h.keys(); while (it.hasNext()) { val k = it.next(); c.setRequestProperty(k, h.getString(k)) } }
                 if (body.isNotEmpty()) { c.doOutput = true; c.outputStream.use { o -> o.write(body.toByteArray(Charsets.UTF_8)) } }
                 status = c.responseCode
+                finalUrl = c.url.toString()
                 mime = c.contentType ?: ""
                 val stream = if (status >= 400) c.errorStream else c.inputStream
                 val bytes = if (stream == null) ByteArray(0) else stream.use { readCapped(it, 7_000_000) }
                 b64 = Base64.encodeToString(bytes, Base64.NO_WRAP)
             } catch (e: Exception) { err = describe(e) }
-            val js = "window.__http&&window.__http(" + id + "," + status + "," + JSONObject.quote(mime) + "," + JSONObject.quote(b64) + "," + JSONObject.quote(err) + ")"
+            val js = "window.__http&&window.__http(" + id + "," + status + "," + JSONObject.quote(mime) + "," + JSONObject.quote(b64) + "," + JSONObject.quote(err) + "," + JSONObject.quote(finalUrl) + ")"
             a.runOnUiThread { (a as? MainActivity)?.web?.evaluateJavascript(js, null) }
         }.start()
     }

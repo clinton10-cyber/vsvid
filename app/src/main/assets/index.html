@@ -58,6 +58,15 @@ details.help{margin:0 0 12px}details.help summary{color:var(--acc);font-size:13p
   <svg viewBox="0 0 108 108" aria-hidden="true"><rect width="108" height="108" rx="24" fill="#F1EFE8"/><g fill="none" stroke="#121212" stroke-linecap="round"><g transform="rotate(-24 54 54)"><ellipse cx="54" cy="54" rx="30" ry="10" stroke-width="2.6"/></g><circle cx="54" cy="54" r="16" stroke-width="3.4"/><path d="M54 38C46 46 46 62 54 70M54 38C62 46 62 62 54 70M38 54H70" stroke-width="2.2"/></g></svg>
   <div><h1>VS Vid</h1><p>Type your code, get a coding video</p></div>
 </header>
+<section class="card"><h3>Website link</h3>
+  <p class="hint">Paste a link and the page is loaded like a browser would, then shown in the video's preview window, scrolled through and explored. The video type is set to Exploring only. Turn on the AI explorer below to have it click around. Pages that need a login, or that fill themselves in with scripts, may look empty: try the option to run the page's JavaScript.</p>
+  <div class="grid">
+    <label>Website address <input id="siteUrl" type="text" inputmode="url" autocomplete="off" autocapitalize="off" placeholder="https://example.com"></label>
+    <label>Show it as <select id="siteUa"><option value="phone" selected>Phone site</option><option value="desktop">Desktop site</option></select></label>
+  </div>
+  <div class="row" style="margin-top:12px"><button id="siteGo" class="ghost" type="button">Load website</button></div>
+  <div id="siteMsg" class="hint" style="margin:10px 0 0"></div>
+</section>
 <section class="card"><h3>Your HTML and CSS</h3>
   <textarea id="src" spellcheck="false">&lt;style&gt;
 body { background: #111827; display: flex; justify-content: center; align-items: center; height: 100vh; margin: 0; }
@@ -436,7 +445,7 @@ function script({rules,lines,open,head=[],js='',module=false},speed,tweak,mist=0
    The preview is drawn as an SVG picture, and a picture cannot download anything by itself. So before recording,
    every remote stylesheet, font, icon font and image is fetched here and put into the preview as a data: URI. */
 let NETID=0;const NETP=new Map();
-globalThis.__http=(id,status,mime,b64,err)=>{const r=NETP.get(id);if(r){NETP.delete(id);err?r.no(new Error(err)):r.ok({status,mime:(mime||'').split(';')[0].trim(),bytes:b64ToBytes(b64)})}};
+globalThis.__http=(id,status,mime,b64,err,fin)=>{const r=NETP.get(id);if(r){NETP.delete(id);err?r.no(new Error(err)):r.ok({status,mime:(mime||'').split(';')[0].trim(),bytes:b64ToBytes(b64),url:fin||''})}};
 function b64ToBytes(b){const s=atob(b),u=new Uint8Array(s.length);for(let i=0;i<s.length;i++)u[i]=s.charCodeAt(i);return u}
 function bytesToB64(u){let s='';for(let i=0;i<u.length;i+=0x8000)s+=String.fromCharCode.apply(null,u.subarray(i,i+0x8000));return btoa(s)}
 async function net(url,o={}){
@@ -447,7 +456,7 @@ async function net(url,o={}){
     VSVid.http(id,method,url,JSON.stringify(headers),body)});
   const ac=new AbortController(),to=setTimeout(()=>ac.abort(),timeout);
   try{const r=await fetch(url,{method,headers,body:body||undefined,signal:ac.signal});
-    return{status:r.status,mime:(r.headers.get('content-type')||'').split(';')[0].trim(),bytes:new Uint8Array(await r.arrayBuffer())}}
+    return{status:r.status,mime:(r.headers.get('content-type')||'').split(';')[0].trim(),bytes:new Uint8Array(await r.arrayBuffer()),url:r.url||url}}
   finally{clearTimeout(to)}
 }
 const ASSETS=new Map(),PICKED=new Map(),MISS=[];let EXTRA_CSS='',PICKED_CSS='',BASE='',ABYTES=0;
@@ -1280,15 +1289,51 @@ function draw(s,t){
       const nx=text(it.slice(0,k),x+38,ry+16,'#2aaaff','19px monospace');text(it.slice(k),nx,ry+16,'#ddd','19px monospace')});
   }
   box(1060,38,860,82,'#181818');box(1060,38,1,1014,'#2b2b2b');
-  box(1061,38,200,42,'#1f1f1f');box(1061,38,200,2,'#0078d4');fileBadge('web',1078,59);text('Live Preview',1108,60,'#fff');
+  box(1061,38,200,42,'#1f1f1f');box(1061,38,200,2,'#0078d4');fileBadge('web',1078,59);text(SITE.on&&SITE.title?SITE.title.slice(0,18):'Live Preview',1108,60,'#fff');
   for(const [c,x] of [['←',1078],['→',1112],['⟳',1146]])text(c,x,100,'#9d9d9d','22px sans-serif');
-  pill(1180,86,724,28,14,'#2a2a2a');text('127.0.0.1:5500/index.html',1198,101,'#cccccc','18px sans-serif');
+  pill(1180,86,724,28,14,'#2a2a2a');text(SITE.on?hostPath(SITE.url):'127.0.0.1:5500/index.html',1198,101,'#cccccc','18px sans-serif');
   box(1060,120,860,932,'#fff');if(img)g.drawImage(img,1060,120,860,932);
   drawStatus(s,all);
   mouse(s,t,{Ls,start,sc,all,rows,LH,base,cx,CX,TWd,selPos,curX,curY});
   trackCursor(t);
   drawPointer(t);
 }
+
+/* ---------- website by link: the page is fetched natively (no CORS limits) and goes through the same preview and explorer as typed code ---------- */
+const SITE={url:'',raw:'',title:'',on:false};
+const DESKTOP_UA='Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36';
+function decodeHtml(bytes){
+  let label='utf-8';const head=new TextDecoder('latin1').decode(bytes.subarray(0,3000)),m=head.match(/<meta[^>]+charset\s*=\s*["']?\s*([\w-]+)/i);
+  if(m)label=m[1];try{return new TextDecoder(label).decode(bytes)}catch{return new TextDecoder().decode(bytes)}
+}
+/* a base address so relative links work, and nothing that would stop the page from being shown or its helper from running */
+function prepareSite(html,url){
+  html=html.replace(/<base\b[^>]*>/gi,'').replace(/<meta[^>]+http-equiv\s*=\s*["']?(content-security-policy|refresh)[^>]*>/gi,'')
+    .replace(/<noscript\b[\s\S]*?<\/noscript>/gi,'').replace(/\sintegrity\s*=\s*("[^"]*"|'[^']*')/gi,'').replace(/\scrossorigin(\s*=\s*("[^"]*"|'[^']*'|[^\s>]+))?/gi,'');
+  const tag='<base href="'+url.replace(/"/g,'&quot;')+'">';
+  return /<head[^>]*>/i.test(html)?html.replace(/<head[^>]*>/i,m=>m+tag):tag+html;
+}
+const hostPath=u=>{try{const x=new URL(u);return (x.host+x.pathname+x.search).replace(/\/$/,'').slice(0,60)}catch{return u}};
+async function loadSite(){
+  const say=m=>{$('siteMsg').textContent=m};let u=$('siteUrl').value.trim();
+  if(!u){say('Paste a website address first.');return}
+  if(!/^https?:\/\//i.test(u))u='https://'+u;
+  $('siteGo').disabled=true;say('Opening '+hostOf(u)+'…');
+  try{
+    const r=await net(u,{timeout:30000,headers:$('siteUa').value==='desktop'?{'User-Agent':DESKTOP_UA}:{}});
+    if(r.status>=400)throw new Error('The site answered with an error ('+r.status+')');
+    if(r.mime&&!/html|xml/.test(r.mime))throw new Error('That link is not a web page ('+r.mime+')');
+    const fin=r.url||u,html=prepareSite(decodeHtml(r.bytes),fin),title=(html.match(/<title[^>]*>([\s\S]*?)<\/title>/i)||[])[1];
+    $('src').value=html;$('base').value=fin;
+    $('mode').value='explore';lset('mode','explore');
+    $('runjs').checked=hasScripts(html);
+    Object.assign(SITE,{url:fin,raw:html,title:(title||'').replace(/\s+/g,' ').trim(),on:true});
+    say('Loaded '+hostPath(fin)+' ('+Math.round(html.length/1024)+' KB). Video type is now Exploring only. '+(html.length>600000?'This page is large, so preparing the video may take a while. ':'')+'Tap Generate video when you are ready.');
+  }catch(e){say('Could not load the page: '+(e.message||e))}
+  finally{$('siteGo').disabled=false}
+}
+$('siteGo').onclick=loadSite;
+$('siteUrl').addEventListener('keydown',e=>{if(e.key==='Enter'){e.preventDefault();loadSite()}});
 
 /* ---------- settings, picked files ---------- */
 const ls=k=>{try{return localStorage.getItem('vsv_'+k)}catch{return null}},lset=(k,v)=>{try{localStorage.setItem('vsv_'+k,v)}catch{}};
@@ -1348,6 +1393,7 @@ $('assets').onchange=async()=>{
 let stopNow=false,blob=null,ext='webm';
 $('stop').onclick=()=>stopNow=true;
 $('go').onclick=async()=>{
+  SITE.on=!!SITE.raw&&$('src').value===SITE.raw;
   if(!window.MediaRecorder||!cv.captureStream){$('msg').textContent='This browser cannot record video. Try Chrome.';return}
   const ac=new AudioContext();ac.resume();$('go').disabled=true;
   const say=m=>{$('msg').textContent=m};const aiSay=m=>{say(m);$('aimsg').textContent=m};$('aimsg').textContent='';
