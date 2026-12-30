@@ -269,6 +269,8 @@ function bracePairs(L){
     tpl=q==='`';});
   return out;
 }
+/* what nobody types by hand: links and addresses, SVG artwork and clip paths. These are pasted in one go. */
+const PASTED=t=>/https?:\/\/|data:[\w\/+.-]+[;,]|<\/?(svg|path|clipPath|polygon|polyline|symbol|defs|linearGradient|radialGradient|use|circle|ellipse|rect)\b|^\s*<(link\b|script\b[^>]*\bsrc=)|clip-path\s*[:=]|\sd="[^"]{30,}"/i.test(t);
 function script({rules,lines,open,head=[],js='',module=false},speed,tweak,mist=0,dev=false,{embed=false,block=false}={}){
   const steps=[],log=[],doc={html:[],css:[],js:[]},all=[];
   const add=(f,lang,t,extra)=>{const l={f,lang,t,on:false,...extra};doc[f].push(l);all.push(l);return l};
@@ -346,7 +348,7 @@ function script({rules,lines,open,head=[],js='',module=false},speed,tweak,mist=0
     const lang=l.lang,set=v=>put(l,before+v+after);
     const step=(v,d,key)=>{const s=snap(l.f,set(v),d,key);if(after)s.caret=before.length+v.length;return s};
     if(!text)return;
-    if(paste&&text.length>300){step(text,rnd(.6,1.1),true);return}
+    if(PASTED(text)||(paste&&text.length>300)){step(text,rnd(.35,.7),true);return}
     const P=mist*.007;let cool=0,hint=null;
     const spots=dev?hintSpots(lang,text,jsWords):new Map();
     for(let i=1;i<=text.length;i++){
@@ -386,7 +388,7 @@ function script({rules,lines,open,head=[],js='',module=false},speed,tweak,mist=0
     if(l.on)return;
     const ind0=l.t.match(/^\s*/)[0];let text=l.t.slice(ind0.length);
     snap(l.f,put(l,ind0),think(l,text),false);
-    if(mist&&!pend&&slip&&Math.random()<slip*mist){const w=wrongify(text);
+    if(mist&&!pend&&slip&&!PASTED(text)&&Math.random()<slip*mist){const w=wrongify(text);
       if(w){pend={l,wrong:ind0+w.text,bad:w.bad,right:w.right,gap:3+Math.floor(Math.random()*5),since:0};text=w.text}}
     type(l,text,{before:ind0,paste});
   }
@@ -419,7 +421,7 @@ function script({rules,lines,open,head=[],js='',module=false},speed,tweak,mist=0
     L.forEach((l,i)=>{
       if(l.on)return;
       const ln=l.t,m=ln.match(/^(\s*[\w-]+:[^#"']*?)(?<![\w.#-])(-?\d*\.?\d+)(px|%|em|rem|deg|s|vh|vw)?(?![\w.])(.*)$/);
-      if(m&&+m[2]!==0&&Math.random()<tweak){
+      if(m&&+m[2]!==0&&!PASTED(ln)&&Math.random()<tweak){
         const final=+m[2],unit=m[3]||'',dec=(m[2].split('.')[1]||'').length;
         const start=Math.abs(final)<20&&unit==='px'?50:final*rnd(2,3),ind0=ln.match(/^\s*/)[0],pre=m[1].slice(ind0.length);
         snap(l.f,put(l,ind0),.09,false);
