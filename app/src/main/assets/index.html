@@ -83,6 +83,7 @@ h1 { color: white; font-size: 34px; margin: 0 0 12px; }
 <section class="card"><h3>Settings</h3>
   <div class="grid">
     <label>Layout <select id="layout"><option value="split" selected>Code and live preview</option><option value="full">Code, then preview</option><option value="vertical">Vertical for Shorts</option></select></label>
+    <label>Preview in <select id="frame"><option value="browser" selected>Browser window</option><option value="phone">Framed phone</option></select></label>
     <label id="checkRow">Check preview <select id="check"><option value="end" selected>After coding</option><option value="while">Now and then</option></select></label>
     <label>Video type <select id="mode"><option value="both" selected>Code, then explore</option><option value="code">Code only</option><option value="explore">Exploring only</option></select></label>
     <label>Typing order <select id="order"><option value="dev" selected>Like a developer</option><option value="file">File by file</option></select></label>
@@ -139,8 +140,16 @@ const LAYOUTS={split:{W:1920,H:1080,EW:1060,PX:1060,PY:120,PW:860,PH:932,K:1},
   full:{W:1920,H:1080,EW:1920,PX:0,PY:120,PW:1280,PH:640,K:1.5},
   vertical:{W:1080,H:1920,EW:1080,PX:0,PY:120,PW:540,PH:900,K:2}};
 const V={kind:'split',split:true,show:'code',explore:false,...LAYOUTS.split};
-function setLayout(kind,explore=false){
+function setLayout(kind,explore=false,frame=false){
   Object.assign(V,LAYOUTS[kind]||LAYOUTS.split,{kind:LAYOUTS[kind]?kind:'split',split:!LAYOUTS[kind]||kind==='split',show:'code',explore});
+  V.frame=frame;
+  if(frame){        // the page is shown at a real phone's width, which also makes its text far bigger in the video
+    const SH=44,B=14,area=V.split?{x:1060,y:120,w:860,h:932}:{x:0,y:120,w:V.W,h:V.H-120};
+    V.PW=390;V.PH=800;V.K=(area.h-2*B-(V.split?24:40))/(V.PH+SH);
+    V.PX=area.x+(area.w-V.PW*V.K)/2;
+    V.PY=area.y+(area.h-(V.PH+SH)*V.K)/2+SH*V.K;
+    V.area=area;
+  }
   Object.assign($('fr').style,{width:V.PW+'px',height:V.PH+'px'});
 }
 /* press Run: once after the code, and, if asked, every so often while typing (look, then go back to the code) */
@@ -1207,23 +1216,23 @@ function drawPointer(t){
 }
 
 /* ---------- draw the editor ---------- */
-let TS=1.6,MONO='27px Consolas,Menlo,"Droid Sans Mono",monospace',UI='20px sans-serif';
-const setSize=k=>{TS=k;MONO=Math.round(17*k)+'px Consolas,Menlo,"Droid Sans Mono",monospace';UI=Math.round(17*Math.min(k,1.25))+'px sans-serif'};
+let TS=1.6,MONO='600 27px Consolas,Menlo,"Droid Sans Mono",monospace',UI='20px sans-serif';
+const setSize=k=>{TS=k;MONO='600 '+Math.round(17*k)+'px Consolas,Menlo,"Droid Sans Mono",monospace';UI=Math.round(17*Math.min(k,1.25))+'px sans-serif'};
 function box(x,y,w,h,c){g.fillStyle=c;g.fillRect(x,y,w,h)}
 function text(s,x,y,c='#ddd',f=UI){g.fillStyle=c;g.font=f;g.fillText(s,x,y);return x+g.measureText(s).width}
 const FNAME={html:'index.html',css:'style.css',js:'script.js'},FILES=s=>s.files;
 function toks(line,file){const out=[];
   if(file==='js'){
     const re=/(\/\/.*$|\/\*.*?(?:\*\/|$)|^\s*\*.*$)|("(?:\\.|[^"\\])*"?|'(?:\\.|[^'\\])*'?|`(?:\\.|[^`\\])*`?)|\b(const|let|var|function|return|if|else|for|while|of|in|new|class|import|export|from|async|await|try|catch|throw|this|null|true|false|switch|case|break|continue)\b|(\b\d+(?:\.\d+)?\b)|([A-Za-z_$][\w$]*(?=\())|([A-Za-z_$][\w$]*|\s+|.)/g;
-    for(const m of line.matchAll(re))out.push([m[0],m[1]?'#6a9955':m[2]?'#ce9178':m[3]?'#c586c0':m[4]?'#b5cea8':m[5]?'#dcdcaa':'#d4d4d4']);
+    for(const m of line.matchAll(re))out.push([m[0],m[1]?'#93d977':m[2]?'#ffb392':m[3]?'#f29df0':m[4]?'#d6f5b8':m[5]?'#fff3a6':'#ffffff']);
     return out;
   }
   const re=file==='html'?/(<\/?!?[\w-]*|\/?>)|("[^"]*"?)|([\w-]+(?==))|([^<>"=\s]+|\s+|.)/g
     :/(^\s*[\w-]+(?=:\s))|(#[0-9a-fA-F]{3,8}\b|"[^"]*")|(-?\d*\.?\d+(?:px|%|em|rem|deg|s|vh|vw)?)|([\w-]+(?=\())|([\w-]+|\s+|.)/g;
   const sel=file==='css'&&/(\{|,)\s*$/.test(line);
   for(const m of line.matchAll(re)){
-    const c=sel?'#d7ba7d':file==='html'?(m[1]?'#569cd6':m[2]?'#ce9178':m[3]?'#9cdcfe':'#d4d4d4')
-      :(m[1]?'#9cdcfe':m[2]?'#ce9178':m[3]?'#b5cea8':m[4]?'#dcdcaa':'#d4d4d4');
+    const c=sel?'#ffd98a':file==='html'?(m[1]?'#6fc3ff':m[2]?'#ffb392':m[3]?'#b8ecff':'#ffffff')
+      :(m[1]?'#b8ecff':m[2]?'#ffb392':m[3]?'#d6f5b8':m[4]?'#fff3a6':'#ffffff');
     out.push([m[0],c])}
   return out;
 }
@@ -1329,6 +1338,23 @@ function drawStatus(s,all){
 }
 function runButton(label,color){pill(V.W-150,44,130,31,7,color);text(label,V.W-85-label.length*5,60,'#fff','bold 19px sans-serif')}
 /* code-first and vertical layouts: the page takes the whole screen once Run is pressed */
+/* the previewed page: flat in a browser window, or inside a phone drawn by us (status bar, camera pill, home line) */
+function drawPage(){
+  const w=V.PW*V.K,h=V.PH*V.K,x=V.PX,y=V.PY;
+  if(!V.frame){box(x,y,w,h,'#fff');if(img)g.drawImage(img,x,y,w,h);return}
+  const k=V.K,sh=44*k,B=14,top=y-sh,a=V.area;
+  box(a.x,a.y,a.w,a.h,'#1b1e26');
+  pill(x-B-4,top+150*k,6,60*k,3,'#6b7280');pill(x+w+B-2,top+200*k,6,100*k,3,'#6b7280');          // side buttons
+  pill(x-B,top-B,w+2*B,h+sh+2*B,54*k,'#0a0a0c','#8b909c');
+  g.save();g.beginPath();g.roundRect(x,top,w,h+sh,42*k);g.clip();
+  box(x,top,w,sh,'#000');box(x,y,w,h,'#fff');if(img)g.drawImage(img,x,y,w,h);
+  text('9:41',x+28*k,top+sh/2+1,'#fff',`bold ${Math.round(17*k)}px sans-serif`);
+  for(let i=0;i<4;i++)box(x+w-86*k+i*6*k,top+sh/2+6*k-(4+i*3)*k,4*k,(4+i*3)*k,'#fff');           // signal and battery
+  pill(x+w-54*k,top+sh/2-6*k,26*k,13*k,3*k,'#000','#fff');box(x+w-51*k,top+sh/2-3*k,19*k,7*k,'#fff');
+  g.restore();
+  pill(x+w/2-58*k,top+9*k,116*k,28*k,14*k,'#000','#222');
+  pill(x+w/2-65*k,y+h-11*k,130*k,5*k,2.5*k,'rgba(120,120,125,.85)');
+}
 function drawPreviewScreen(s){
   const w=V.PW*V.K,h=V.PH*V.K;
   box(0,0,V.W,V.H,'#181818');box(0,37,V.W,1,'#2b2b2b');
@@ -1337,7 +1363,7 @@ function drawPreviewScreen(s){
   pill(150,82,V.W-170,36,18,'#2a2a2a','#555');text(SITE.on?hostPath(SITE.url):'127.0.0.1:5500/index.html',170,101,'#ffffff','24px sans-serif');
   fileBadge('web',24,59);text('index.html',52,60,'#fff','bold 22px sans-serif');
   if(!V.explore)runButton('‹  Code','#3a3d41');
-  box(V.PX,V.PY,w,h,'#fff');if(img)g.drawImage(img,V.PX,V.PY,w,h);
+  drawPage();
 }
 function draw(s,t){
   g.setTransform(cv.width/V.W,0,0,cv.width/V.W,0,0);g.textBaseline='middle';
@@ -1382,7 +1408,7 @@ function draw(s,t){
     box(1061,38,300,42,'#1f1f1f');box(1061,38,300,2,'#0078d4');fileBadge('web',1078,59);text(SITE.on&&SITE.title?SITE.title.slice(0,16):'Live Preview',1108,60,'#ffffff','bold 24px sans-serif');
     for(const [c,x] of [['←',1074],['→',1118],['⟳',1162]])text(c,x,100,'#f0f0f0','32px sans-serif');
     pill(1212,82,692,36,18,'#2a2a2a','#555');text(SITE.on?hostPath(SITE.url).slice(0,40):'127.0.0.1:5500/index.html',1230,101,'#ffffff','24px sans-serif');
-    box(1060,120,860,932,'#fff');if(img)g.drawImage(img,1060,120,860,932);
+    drawPage();
   }else runButton('▶  Run','#16825d');
   drawStatus(s,all);
   mouse(s,t,{Ls,start,sc,all,rows,LH,base,cx,CX,TWd,selPos,curX,curY});
@@ -1440,7 +1466,7 @@ function aiCfg(){const p=$('aiProv').value;
   aiLoad();
   if(ls('mode'))$('mode').value=ls('mode');
   const layoutChanged=()=>{$('checkRow').style.display=$('layout').value==='split'?'none':''};
-  for(const i of ['layout','check']){if(ls(i))$(i).value=ls(i);$(i).addEventListener('change',()=>{lset(i,$(i).value);layoutChanged()})}
+  for(const i of ['layout','check','frame']){if(ls(i))$(i).value=ls(i);$(i).addEventListener('change',()=>{lset(i,$(i).value);layoutChanged()})}
   layoutChanged();
   if(ls('order'))$('order').value=ls('order');
   for(const i of ['block','files']){if(ls(i))$(i).value=ls(i);$(i).addEventListener('change',()=>lset(i,$(i).value))}
@@ -1494,7 +1520,7 @@ $('go').onclick=async()=>{
   try{const miss=await loadAssets($('src').value,{base:$('base').value,say});
     $('amsg').textContent=miss.length?`${miss.length} file(s) could not be loaded, for example ${miss.slice(0,2).join(' and ')}`:(ASSETS.size||PICKED.size?'Fonts, icons and images loaded.':'');
   }catch(e){say('Could not load fonts and images: '+e.message)}
-  const mode=$('mode').value;setLayout($('layout').value,mode==='explore');
+  const mode=$('mode').value;setLayout($('layout').value,mode==='explore',$('frame').value==='phone');
   const speed=+$('speed').value,parsed=parse($('src').value);
   let steps=script(parsed,speed,mode==='explore'?0:+$('tweak').value,mode==='explore'?0:+$('mist').value,mode!=='explore'&&$('order').value==='dev',{embed:$('files').value==='embed',block:mode!=='explore'&&$('block').value==='1'});
   if(mode==='explore')steps=[finishedStep(steps)];
