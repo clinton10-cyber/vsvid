@@ -83,7 +83,7 @@ h1 { color: white; font-size: 34px; margin: 0 0 12px; }
 <section class="card"><h3>Settings</h3>
   <div class="grid">
     <label>Layout <select id="layout"><option value="split" selected>Code and live preview</option><option value="full">Code, then preview</option><option value="vertical">Vertical for Shorts</option></select></label>
-    <label>Preview in <select id="frame"><option value="browser" selected>Browser window</option><option value="phone">Framed phone</option></select></label>
+    <label>Preview in <select id="frame"><option value="browser" selected>Browser window</option><option value="android">Android phone</option><option value="notch">iPhone (notch)</option><option value="island">iPhone (Dynamic Island)</option></select></label>
     <label id="checkRow">Check preview <select id="check"><option value="end" selected>After coding</option><option value="while">Now and then</option></select></label>
     <label>Video type <select id="mode"><option value="both" selected>Code, then explore</option><option value="code">Code only</option><option value="explore">Exploring only</option></select></label>
     <label>Typing order <select id="order"><option value="dev" selected>Like a developer</option><option value="file">File by file</option></select></label>
@@ -704,7 +704,7 @@ function exEffect(d,els,id,st,topOf){
   if(h&&h[0]==='#'){const g=h.length>1?d.getElementById(h.slice(1)):null;r.scrollY=g?topOf(g):0}
   return r;
 }
-function collectEls(d){
+function collectEls(d,limit=70){
   d.documentElement.style.transform='';
   const W=d.defaultView,els=[...d.body.querySelectorAll('*')],list=[];
   els.forEach((e,i)=>{
@@ -714,7 +714,7 @@ function collectEls(d){
     const r=e.getBoundingClientRect();if(r.width<4||r.height<4)return;
     list.push({id:i,tag,text:(e.getAttribute('aria-label')||e.getAttribute('title')||e.textContent||e.getAttribute('placeholder')||e.getAttribute('type')||'').replace(/\s+/g,' ').trim().slice(0,40),x:Math.round(r.left),y:Math.round(r.top),w:Math.round(r.width),h:Math.round(r.height)});
   });
-  return{els,list:list.slice(0,70),pageH:Math.max(d.documentElement.scrollHeight,V.PH)};
+  return{els,list:list.slice(0,limit),pageH:Math.max(d.documentElement.scrollHeight,V.PH)};
 }
 const PROVIDERS={
   anthropic:{label:'Anthropic',model:'claude-sonnet-5-5'},
@@ -836,6 +836,44 @@ async function exploreLoop(c){
   }
   return{plan,total:plan.length?T+1.2:0,warn};
 }
+/* without an AI: go down the page, click every button on the way (including ones a click reveals), end at the bottom */
+const AUTO_MAX=60;
+function clickTargets(c){
+  const typing=/^(text|email|password|search|tel|url|number|date|time|file|hidden|range|color)$/;
+  const cand=c.list.filter(e=>{const el=c.els[e.id],tag=e.tag;
+    if(tag==='textarea'||tag==='select'||el.disabled)return false;
+    const cs=el.ownerDocument.defaultView.getComputedStyle(el);if(cs.visibility==='hidden'||cs.opacity==='0')return false;
+    return !(tag==='input'&&typing.test((el.getAttribute('type')||'text').toLowerCase()))});
+  const set=new Set(cand.map(e=>c.els[e.id]));
+  return cand.filter(e=>{const el=c.els[e.id];
+    for(let p=el.parentElement;p;p=p.parentElement)if(set.has(p))return false;            // an icon or text inside a button
+    if(el.localName==='label'){const f=el.getAttribute('for');if(f&&set.has(el.ownerDocument.getElementById(f)))return false}   // would undo the box it labels
+    return true});
+}
+async function autoTour(last,say){
+  const plan=[],done=new Set();let T=.6,py=0,st=exInit(),max=maxScroll;EX.on=true;
+  const snap=()=>JSON.parse(JSON.stringify(st));
+  const scrollTo=ny=>{ny=Math.max(0,Math.min(max,Math.round(ny)));if(Math.abs(ny-py)<8)return;
+    st.hover=-1;const dur=Math.max(.7,Math.min(2.4,Math.abs(ny-py)/650+.5));
+    plan.push({t:T,type:'scroll',from:py,to:ny,dur,st:snap()});T+=dur+.25;py=ny};
+  for(let n=0;n<AUTO_MAX;n++){
+    say(`Planning the tour… button ${n+1}`);
+    EX.st=snap();EX.key=exKey();const d=loadDoc(last);d.documentElement.style.transform='';
+    const c=collectEls(d,400);max=Math.max(0,c.pageH-V.PH);
+    const el=clickTargets(c).filter(e=>!done.has(e.id)).sort((a,b)=>a.y-b.y||a.x-b.x)[0];
+    if(!el)break;
+    done.add(el.id);
+    const cy=el.y+el.h/2;if(cy-py<70||cy-py>V.PH-72)scrollTo(cy-V.PH*.4);
+    st.hover=-1;plan.push({t:T,type:'move',x:el.x+el.w/2,y:cy-py,dur:.6,st:snap()});T+=.65;
+    st.hover=el.id;plan.push({t:T,type:'hover',st:snap()});T+=.25;
+    const ef=exEffect(d,c.els,el.id,st,e=>e.getBoundingClientRect().top);
+    plan.push({t:T,type:'click',st:snap()});T+=.65;
+    if(ef.scrollY>0){scrollTo(ef.scrollY-70);T+=.4}
+  }
+  scrollTo(max);
+  EX.st=exInit();EX.key=exKey();domKey='';
+  return{plan,total:plan.length?T+1.2:0};
+}
 function previewSvgText(d){
   const clear=c=>!c||c==='transparent'||/, 0\)$/.test(c),W=d.defaultView,cs=e=>e?W.getComputedStyle(e).backgroundColor:'';
   const bg=!clear(cs(d.documentElement))?cs(d.documentElement):!clear(cs(d.body))?cs(d.body):'';
@@ -937,7 +975,8 @@ function liveAgent(){
   function spots(){
     const out=[];
     document.querySelectorAll('a,button,input,select,textarea,label,summary,[onclick],[role=button]').forEach(e=>{const r=e.getBoundingClientRect(),s=getComputedStyle(e);
-      if(r.width>8&&r.height>8&&s.opacity!=='0'&&s.visibility!=='hidden'&&r.bottom>0&&r.top<innerHeight)out.push({x:Math.round(r.left+r.width/2),y:Math.round(r.top+r.height/2),text:(e.getAttribute('aria-label')||e.textContent||e.getAttribute('placeholder')||e.tagName).trim().slice(0,30)})});
+      if(r.width>8&&r.height>8&&s.opacity!=='0'&&s.visibility!=='hidden'&&r.bottom>0&&r.top<innerHeight)out.push({x:Math.round(r.left+r.width/2),y:Math.round(r.top+r.height/2),text:(e.getAttribute('aria-label')||e.textContent||e.getAttribute('placeholder')||e.tagName).trim().slice(0,30),
+        ext:!!(e.closest('a[href]')&&!/^(#|javascript:)/i.test(e.closest('a[href]').getAttribute('href')))})});
     const groups=[];
     for(const c of document.querySelectorAll('canvas')){const r=c.getBoundingClientRect();
       for(let y=Math.max(12,r.top+12);y<Math.min(innerHeight,r.bottom);y+=24)for(let x=Math.max(12,r.left+12);x<Math.min(innerWidth,r.right);x+=24){
@@ -972,7 +1011,7 @@ function liveAgent(){
     if(e.source!==parent)return;const m=e.data||{};let out={},send=[];
     try{
       if(m.k==='snap'){out=await snap();send=out.layers.map(l=>l.bmp)}
-      else if(m.k==='spots')out={spots:spots(),errors:errors.slice()};
+      else if(m.k==='spots')out={spots:spots(),sy:Math.round(scrollY),max:Math.max(0,document.documentElement.scrollHeight-innerHeight),errors:errors.slice()};
       else if(m.k==='pointer')pointer(m.t,m.x,m.y);
       else if(m.k==='hover'){pointer('move',m.x,m.y);out={cursor:getComputedStyle(at(m.x,m.y)).cursor}}
       else if(m.k==='text')typeText(m.text);
@@ -1055,7 +1094,8 @@ async function liveRun(ev,len){
 /* plan the tour: with an AI, or without one by trying what looks clickable */
 async function liveTour(cfg,say){
   const plan=[],hist=[];let T=1,warn='',fails=0;const tried=[];
-  const steps=cfg?cfg.steps:5;
+  if(!cfg)return autoLiveTour(say);
+  const steps=cfg.steps;
   for(let n=0;n<steps;n++){
     say(cfg?`AI is testing the running page… step ${n+1} of ${steps}`:`Looking around the running page… ${n+1} of ${steps}`);
     const sp=(await liveAsk({k:'spots'},15000)).spots;
@@ -1078,6 +1118,27 @@ async function liveTour(cfg,say){
     T+=step.end;hist.push(a.action+(a.x!=null?` at ${a.x},${a.y}`:'')+(a.text?` "${a.text}"`:''));
   }
   return{plan,total:T+1,warn};
+}
+/* without an AI: tap everything clickable screen by screen, then finish at the bottom of the page */
+async function autoLiveTour(say){
+  const plan=[],done=[];let T=1,taps=0,drags=0;
+  const run=async(ev,len)=>{await liveRun(ev,len);for(const e of ev)plan.push({...e,t:e.t+T});T+=len};
+  for(let n=0;n<120;n++){
+    say(`Looking around the running page… ${taps} clicked`);
+    const r=await liveAsk({k:'spots'},15000);
+    const s=taps<AUTO_MAX&&r.spots.find(s=>!s.ext&&!done.some(p=>p.text===s.text&&Math.hypot(p.x-s.x,p.y-s.y-r.sy)<24));
+    if(s){
+      done.push({x:s.x,y:s.y+r.sy,text:s.text});taps++;
+      await run([{t:0,type:'move',x:s.x,y:s.y,dur:.6},{t:.7,type:'down',x:s.x,y:s.y},{t:.8,type:'up',x:s.x,y:s.y}],1.8);
+    }else if(r.sy<r.max-4){
+      const to=Math.min(r.max,r.sy+Math.round(V.PH*.75)),ev=[];
+      for(let k=1;k<=20;k++){const q=k/20;ev.push({t:k*.05,type:'scroll',y:Math.round(r.sy+(to-r.sy)*q*q*(3-2*q))})}
+      await run(ev,1.4);
+    }else if(!taps&&!r.max&&drags<3){                       // a canvas app with nothing to tap: drag on it
+      await run(liveEvents({action:'drag',x:Math.round(V.PW*.74),y:Math.round(V.PH*.32)+drags*20,x2:Math.round(V.PW*.28),y2:Math.round(V.PH*.39)},0).ev,3.3);drags++;
+    }else break;
+  }
+  return{plan,total:T+1,warn:''};
 }
 /* playback while recording */
 function liveStep(u,t){
@@ -1338,22 +1399,26 @@ function drawStatus(s,all){
 }
 function runButton(label,color){pill(V.W-150,44,130,31,7,color);text(label,V.W-85-label.length*5,60,'#fff','bold 19px sans-serif')}
 /* code-first and vertical layouts: the page takes the whole screen once Run is pressed */
-/* the previewed page: flat in a browser window, or inside a phone drawn by us (status bar, camera pill, home line) */
+/* the previewed page: flat in a browser window, or inside an Android phone, a notch iPhone or a Dynamic Island iPhone */
 function drawPage(){
   const w=V.PW*V.K,h=V.PH*V.K,x=V.PX,y=V.PY;
   if(!V.frame){box(x,y,w,h,'#fff');if(img)g.drawImage(img,x,y,w,h);return}
-  const k=V.K,sh=44*k,B=14,top=y-sh,a=V.area;
+  const k=V.K,sh=44*k,top=y-sh,a=V.area,droid=V.frame==='android',B=(droid?10:14),R=(droid?30:48)*k,ink='#111';
   box(a.x,a.y,a.w,a.h,'#1b1e26');
-  pill(x-B-4,top+150*k,6,60*k,3,'#6b7280');pill(x+w+B-2,top+200*k,6,100*k,3,'#6b7280');          // side buttons
-  pill(x-B,top-B,w+2*B,h+sh+2*B,54*k,'#0a0a0c','#8b909c');
-  g.save();g.beginPath();g.roundRect(x,top,w,h+sh,42*k);g.clip();
-  box(x,top,w,sh,'#000');box(x,y,w,h,'#fff');if(img)g.drawImage(img,x,y,w,h);
-  text('9:41',x+28*k,top+sh/2+1,'#fff',`bold ${Math.round(17*k)}px sans-serif`);
-  for(let i=0;i<4;i++)box(x+w-86*k+i*6*k,top+sh/2+6*k-(4+i*3)*k,4*k,(4+i*3)*k,'#fff');           // signal and battery
-  pill(x+w-54*k,top+sh/2-6*k,26*k,13*k,3*k,'#000','#fff');box(x+w-51*k,top+sh/2-3*k,19*k,7*k,'#fff');
+  if(droid){pill(x+w+B-2,top+170*k,6,110*k,3,'#6b7280');pill(x+w+B-2,top+310*k,6,56*k,3,'#6b7280')}          // volume and power
+  else{pill(x-B-4,top+150*k,6,60*k,3,'#6b7280');pill(x-B-4,top+225*k,6,60*k,3,'#6b7280');pill(x+w+B-2,top+200*k,6,100*k,3,'#6b7280')}
+  pill(x-B,top-B,w+2*B,h+sh+2*B,R+B,'#0a0a0c','#8b909c');
+  g.save();g.beginPath();g.roundRect(x,top,w,h+sh,R);g.clip();
+  box(x,top,w,sh,'#f4f4f6');box(x,y,w,h,'#fff');if(img)g.drawImage(img,x,y,w,h);
+  text(droid?'12:30':'9:41',x+28*k,top+sh/2+1,ink,`bold ${Math.round(16*k)}px sans-serif`);
+  for(let i=0;i<4;i++)box(x+w-86*k+i*6*k,top+sh/2+6*k-(4+i*3)*k,4*k,(4+i*3)*k,ink);           // signal and battery
+  pill(x+w-54*k,top+sh/2-6*k,26*k,13*k,3*k,'#f4f4f6',ink);box(x+w-51*k,top+sh/2-3*k,19*k,7*k,ink);
   g.restore();
-  pill(x+w/2-58*k,top+9*k,116*k,28*k,14*k,'#000','#222');
-  pill(x+w/2-65*k,y+h-11*k,130*k,5*k,2.5*k,'rgba(120,120,125,.85)');
+  g.fillStyle='#000';
+  if(V.frame==='notch'){g.beginPath();g.roundRect(x+w/2-84*k,top-1,168*k,32*k,[0,0,20*k,20*k]);g.fill()}
+  else if(droid){g.beginPath();g.arc(x+w/2,top+sh/2,9*k,0,Math.PI*2);g.fill()}
+  else pill(x+w/2-60*k,top+7*k,120*k,31*k,15.5*k,'#000');
+  pill(x+w/2-(droid?48:65)*k,y+h-11*k,(droid?96:130)*k,5*k,2.5*k,'rgba(120,120,125,.85)');
 }
 function drawPreviewScreen(s){
   const w=V.PW*V.K,h=V.PH*V.K;
@@ -1466,7 +1531,7 @@ function aiCfg(){const p=$('aiProv').value;
   aiLoad();
   if(ls('mode'))$('mode').value=ls('mode');
   const layoutChanged=()=>{$('checkRow').style.display=$('layout').value==='split'?'none':''};
-  for(const i of ['layout','check','frame']){if(ls(i))$(i).value=ls(i);$(i).addEventListener('change',()=>{lset(i,$(i).value);layoutChanged()})}
+  for(const i of ['layout','check','frame']){if(ls(i))$(i).value=i==='frame'&&ls(i)==='phone'?'island':ls(i);$(i).addEventListener('change',()=>{lset(i,$(i).value);layoutChanged()})}
   layoutChanged();
   if(ls('order'))$('order').value=ls('order');
   for(const i of ['block','files']){if(ls(i))$(i).value=ls(i);$(i).addEventListener('change',()=>lset(i,$(i).value))}
@@ -1520,7 +1585,7 @@ $('go').onclick=async()=>{
   try{const miss=await loadAssets($('src').value,{base:$('base').value,say});
     $('amsg').textContent=miss.length?`${miss.length} file(s) could not be loaded, for example ${miss.slice(0,2).join(' and ')}`:(ASSETS.size||PICKED.size?'Fonts, icons and images loaded.':'');
   }catch(e){say('Could not load fonts and images: '+e.message)}
-  const mode=$('mode').value;setLayout($('layout').value,mode==='explore',$('frame').value==='phone');
+  const mode=$('mode').value;setLayout($('layout').value,mode==='explore',$('frame').value==='browser'?false:$('frame').value);
   const speed=+$('speed').value,parsed=parse($('src').value);
   let steps=script(parsed,speed,mode==='explore'?0:+$('tweak').value,mode==='explore'?0:+$('mist').value,mode!=='explore'&&$('order').value==='dev',{embed:$('files').value==='embed',block:mode!=='explore'&&$('block').value==='1'});
   if(mode==='explore')steps=[finishedStep(steps)];
@@ -1551,6 +1616,12 @@ $('go').onclick=async()=>{
       if(r.plan.length){EX.plan=r.plan;EX.total=r.total;EX.on=true;sd.total=r.total}
       if(r.warn)aiSay('The AI stopped early: '+r.warn);
     }catch(e){EX.on=false;aiSay('The AI explorer failed: '+e.message+'. Recording without it.')}
+  }
+  if(!LIVE.on&&mode!=='code'&&!EX.plan){
+    try{
+      const r=await autoTour(steps.at(-1),say);
+      if(r.plan.length){EX.plan=r.plan;EX.total=r.total;sd.total=r.total}else EX.on=false;
+    }catch(e){EX.on=false;domKey='';say('Could not plan the tour: '+e.message)}
   }
   sd.total=planTiming(mode,steps,sd.total,!!EX.plan||LIVE.on).post;
   if(LIVE.on&&mode==='code')sd.total=6;
