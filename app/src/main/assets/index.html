@@ -69,15 +69,59 @@ details.help{margin:0 0 12px}details.help summary{color:var(--acc);font-size:13p
 </section>
 <section class="card"><h3>Your HTML and CSS</h3>
   <textarea id="src" spellcheck="false">&lt;style&gt;
-body { background: #111827; display: flex; justify-content: center; align-items: center; height: 100vh; margin: 0; }
-.card { width: 320px; padding: 30px; border-radius: 20px; background: linear-gradient(135deg, #7c3aed, #06b6d4); text-align: center; }
-h1 { color: white; font-size: 34px; margin: 0 0 12px; }
-.dot { width: 60px; height: 60px; margin: auto; border-radius: 50%; border: 2px solid white; animation: pulse 1s infinite; }
-@keyframes pulse { 50% { transform: scale(1.3); } }
+body { margin: 0; font-family: system-ui, sans-serif; }
+input { position: absolute; opacity: 0; width: 1px; height: 1px; }
+.app { --bg: #1e4fd8; position: relative; min-height: 100vh; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 22px; background: var(--bg); color: #fff4e0; }
+#m1:checked ~ .app { --bg: #4a2c6d; }
+#m2:checked ~ .app { --bg: #0f5c63; }
+h1 { font-size: 24px; margin: 0; }
+.face { width: 220px; height: 200px; border-radius: 70px; background: #fff4e0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 28px; }
+.eyes { display: flex; gap: 46px; }
+.eyes i { width: 24px; height: 38px; border-radius: 12px; background: var(--bg); }
+#m2:checked ~ .app .eyes i { height: 14px; }
+#m1:checked ~ .app .eyes i { height: 24px; }
+.mouth { width: 66px; height: 30px; border: solid var(--bg); border-width: 0 9px 9px; border-radius: 0 0 60px 60px; }
+#m2:checked ~ .app .mouth { height: 0; border-width: 0 0 9px; border-radius: 9px; }
+#m1:checked ~ .app .mouth { border-width: 9px 9px 0; border-radius: 60px 60px 0 0; }
+.word { font-size: 48px; font-weight: 800; }
+.word::after { content: "Great"; }
+#m1:checked ~ .app .word::after { content: "Rough"; }
+#m2:checked ~ .app .word::after { content: "Okay"; }
+.moods { display: flex; gap: 10px; }
+label { cursor: pointer; padding: 13px 22px; border: 2px solid #fff4e0; border-radius: 30px; font-weight: 600; }
+#m1:checked ~ .app [for=m1], #m2:checked ~ .app [for=m2], #m3:checked ~ .app [for=m3] { background: #fff4e0; color: var(--bg); }
+textarea { display: none; width: 280px; height: 80px; border: 0; border-radius: 16px; padding: 12px; font: inherit; }
+#note:checked ~ .app textarea { display: block; }
+.send { background: #ffc94d; border-color: #ffc94d; color: #231a05; padding: 15px 70px; }
+.done { display: none; position: absolute; inset: 0; flex-direction: column; align-items: center; justify-content: center; gap: 24px; background: var(--bg); }
+#sent:checked ~ .app .done { display: flex; }
 &lt;/style&gt;
-&lt;div class="card"&gt;
-  &lt;h1&gt;Hello&lt;/h1&gt;
-  &lt;div class="dot"&gt;&lt;/div&gt;
+
+&lt;input type="radio" name="mood" id="m1"&gt;
+&lt;input type="radio" name="mood" id="m2"&gt;
+&lt;input type="radio" name="mood" id="m3" checked&gt;
+&lt;input type="checkbox" id="note"&gt;
+&lt;input type="checkbox" id="sent"&gt;
+
+&lt;div class="app"&gt;
+  &lt;h1&gt;How did today go?&lt;/h1&gt;
+  &lt;div class="face"&gt;
+    &lt;div class="eyes"&gt;&lt;i&gt;&lt;/i&gt;&lt;i&gt;&lt;/i&gt;&lt;/div&gt;
+    &lt;div class="mouth"&gt;&lt;/div&gt;
+  &lt;/div&gt;
+  &lt;div class="word"&gt;&lt;/div&gt;
+  &lt;div class="moods"&gt;
+    &lt;label for="m1"&gt;Rough&lt;/label&gt;
+    &lt;label for="m2"&gt;Okay&lt;/label&gt;
+    &lt;label for="m3"&gt;Great&lt;/label&gt;
+  &lt;/div&gt;
+  &lt;label for="note"&gt;Add a note&lt;/label&gt;
+  &lt;textarea placeholder="What happened?"&gt;&lt;/textarea&gt;
+  &lt;label for="sent" class="send"&gt;Send&lt;/label&gt;
+  &lt;div class="done"&gt;
+    &lt;h1&gt;Thank you&lt;/h1&gt;
+    &lt;label for="sent"&gt;Start again&lt;/label&gt;
+  &lt;/div&gt;
 &lt;/div&gt;</textarea>
 </section>
 <section class="card"><h3>Settings</h3>
