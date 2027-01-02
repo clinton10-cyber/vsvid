@@ -123,6 +123,8 @@ textarea { display: none; width: 280px; height: 80px; border: 0; border-radius: 
     &lt;label for="sent"&gt;Start again&lt;/label&gt;
   &lt;/div&gt;
 &lt;/div&gt;</textarea>
+  <label>Or upload a project zip (HTML, CSS, JS and images) <input id="zip" type="file" accept="application/zip,application/x-zip-compressed,.zip"></label>
+  <div id="zmsg" class="hint"></div>
 </section>
 <section class="card"><h3>Settings</h3>
   <div class="grid">
@@ -546,11 +548,14 @@ const baseName=u=>{const n=u.split(/[?#]/)[0].split('/').pop();try{return decode
 const hostOf=u=>{try{return new URL(u).host}catch{return u}};
 function abs(u,base){u=(u||'').trim();if(!u||/^(data:|blob:|#|javascript:|about:)/i.test(u))return null;if(u.startsWith('//'))u='https:'+u;
   try{return /^https?:/i.test(u)?new URL(u).href:new URL(u,base||BASE||undefined).href}catch{return null}}
-function lookup(u){u=(u||'').trim();if(!u)return null;return ASSETS.get(u)||ASSETS.get(abs(u))||PICKED.get(baseName(u))||null}
+const ZIP=new Map(),ZIPNAME=new Map();       // images and fonts from an uploaded project zip, by path and by file name
+const zipKey=u=>{u=u.split(/[?#]/)[0].replace(/^(\.\/|\/)+/,'');try{u=decodeURIComponent(u)}catch{}return u.toLowerCase()};
+function lookup(u){u=(u||'').trim();if(!u)return null;const local=!/^([a-z]+:|\/\/|#)/i.test(u);
+  return ASSETS.get(u)||ASSETS.get(abs(u))||(local&&ZIP.get(zipKey(u)))||PICKED.get(baseName(u))||(local&&ZIPNAME.get(baseName(u)))||null}
 async function toUri(bytes,mime,url){
   mime=mime&&mime!=='application/octet-stream'&&mime!=='text/plain'?mime:(EXT_MIME[extOf(url||'')]||mime||'application/octet-stream');
-  if(/^image\/(png|jpeg|webp)$/.test(mime)&&bytes.length>220000&&typeof createImageBitmap==='function'){   // big photos are shrunk so every frame stays light
-    try{const bm=await createImageBitmap(new Blob([bytes],{type:mime})),k=Math.min(1,1400/Math.max(bm.width,bm.height)),c=document.createElement('canvas');
+  if(/^image\/(png|jpeg|webp)$/.test(mime)&&bytes.length>120000&&typeof createImageBitmap==='function'){   // big photos are shrunk so every frame stays light
+    try{const bm=await createImageBitmap(new Blob([bytes],{type:mime})),k=Math.min(1,1000/Math.max(bm.width,bm.height)),c=document.createElement('canvas');
       c.width=Math.max(1,Math.round(bm.width*k));c.height=Math.max(1,Math.round(bm.height*k));c.getContext('2d').drawImage(bm,0,0,c.width,c.height);
       const out=c.toDataURL(mime==='image/png'?'image/png':'image/jpeg',.82);if(out.length<bytes.length*1.37)return out}catch{}}
   return 'data:'+mime+';base64,'+bytesToB64(bytes);
@@ -599,6 +604,64 @@ async function loadAssets(raw,o={}){
   EXTRA_CSS+='\n'+PICKED_CSS;
   return MISS.slice();
 }
+/* ---------- project zip: read here in the page, no library needed ---------- */
+const ZIP_KEEP=/\.(html?|css|m?js|png|jpe?g|gif|webp|avif|svg|ico|woff2?|ttf|otf)$/i;
+async function unzip(buf){
+  const v=new DataView(buf),u=new Uint8Array(buf),files=new Map();let end=-1,total=0;
+  for(let i=u.length-22;i>=Math.max(0,u.length-65557);i--)if(v.getUint32(i,true)===0x06054b50){end=i;break}
+  if(end<0)throw new Error('That is not a zip file');
+  let p=v.getUint32(end+16,true);
+  for(let i=v.getUint16(end+10,true);i>0;i--){
+    if(v.getUint32(p,true)!==0x02014b50)throw new Error('The zip is damaged');
+    const flags=v.getUint16(p+8,true),method=v.getUint16(p+10,true),size=v.getUint32(p+20,true),full=v.getUint32(p+24,true),
+      nl=v.getUint16(p+28,true),off=v.getUint32(p+42,true),name=new TextDecoder().decode(u.subarray(p+46,p+46+nl));
+    p+=46+nl+v.getUint16(p+30,true)+v.getUint16(p+32,true);
+    if(!ZIP_KEEP.test(name)||/(^|\/)(__MACOSX|node_modules|\.git)\/|(^|\/)\._/.test(name))continue;
+    if(flags&1)throw new Error('The zip has a password');
+    if((total+=full)>6e7)throw new Error('The project is too big (over 60 MB unpacked)');
+    const start=off+30+v.getUint16(off+26,true)+v.getUint16(off+28,true);let data=u.subarray(start,start+size);
+    if(method===8)data=new Uint8Array(await new Response(new Blob([data]).stream().pipeThrough(new DecompressionStream('deflate-raw'))).arrayBuffer());
+    else if(method!==0)throw new Error('The zip uses a compression this app cannot read');
+    files.set(name,data);
+  }
+  return files;
+}
+/* one page out of the project: local CSS and JS are written into it so they get typed, images stay as file names */
+async function buildProject(files){
+  const depth=n=>n.split('/').length,pages=[...files.keys()].filter(n=>/\.html?$/i.test(n))
+    .sort((a,b)=>(/(^|\/)index\.html?$/i.test(b)-/(^|\/)index\.html?$/i.test(a))||depth(a)-depth(b));
+  if(!pages.length)throw new Error('No HTML file in the zip');
+  const page=pages[0],root=page.slice(0,page.lastIndexOf('/')+1),text=n=>new TextDecoder().decode(files.get(n));
+  const resolve=(ref,dir)=>{if(!ref||/^([a-z]+:|\/\/|#)/i.test(ref))return null;
+    let r=ref.split(/[?#]/)[0];try{r=decodeURIComponent(r)}catch{}
+    const out=[];for(const part of (r.startsWith('/')?root+r.slice(1):dir+r).split('/')){if(part==='..')out.pop();else if(part&&part!=='.')out.push(part)}
+    const path=out.join('/');return files.has(path)?path:null};
+  const attr=(tag,n)=>{const m=tag.match(new RegExp('\\s'+n+'\\s*=\\s*("([^"]*)"|\'([^\']*)\'|([^\\s>]+))','i'));return m?m[2]??m[3]??m[4]:null};
+  const used=new Set([page]);
+  let html=text(page).replace(/<link\b[^>]*>/gi,tag=>{
+    const f=/stylesheet/i.test(attr(tag,'rel')||'')&&resolve(attr(tag,'href'),root);if(!f)return tag;
+    used.add(f);const dir=f.slice(0,f.lastIndexOf('/')+1);
+    const css=text(f).replace(URL_RE,(m,q,ref)=>{const a=resolve(ref,dir);return a&&a.startsWith(root)?`url("${a.slice(root.length)}")`:m});
+    return '<style>\n'+css.trim()+'\n</style>'});
+  html=html.replace(/<script\b[^>]*>\s*<\/script>/gi,tag=>{
+    const f=resolve(attr(tag,'src'),root);if(!f)return tag;used.add(f);
+    const mod=/module/i.test(attr(tag,'type')||'')?' type="module"':'';
+    return '<script'+mod+'>\n'+text(f).trim().replace(/<\/script/gi,'<\\/script')+'\n<\/script>'});
+  return{page,root,html,used};
+}
+async function loadZip(file){
+  const files=await unzip(await file.arrayBuffer()),pr=await buildProject(files);
+  ZIP.clear();ZIPNAME.clear();let pictures=0;
+  for(const [name,bytes] of files){
+    if(/\.(html?|css|m?js)$/i.test(name)||!name.startsWith(pr.root))continue;
+    const du=await toUri(bytes,EXT_MIME[extOf(name)]||'',name);
+    ZIP.set(zipKey(name.slice(pr.root.length)),du);ZIPNAME.set(baseName(name),du);pictures++;
+  }
+  return{html:pr.html,page:pr.page,pictures};
+}
+/* a running page fetches nothing from the zip by itself, so quoted file names are swapped for the data */
+const inlineZip=raw=>!ZIP.size?raw:raw.replace(/(["'`(])([^"'`()<>\n]+\.(?:png|jpe?g|gif|webp|avif|svg|ico|woff2?|ttf|otf))(?=["'`)])/gi,(m,q,path)=>{const d=lookup(path);return d?q+d:m});
+
 /* files picked by hand: used whenever the code mentions the same file name, and fonts also work by their name */
 async function pickFiles(files){
   PICKED.clear();PICKED_CSS='';
@@ -1069,6 +1132,7 @@ const hasScripts=raw=>/<script\b(?![^>]*type=["']?(application\/(ld\+)?json|impo
 /* the helper goes in first, before any of the page's own scripts */
 const asMouse=css=>css.replace(/\(\s*(any-)?(hover\s*:\s*hover|pointer\s*:\s*fine)\s*\)/g,'(min-width:0px)').replace(/\(\s*(any-)?(hover\s*:\s*none|pointer\s*:\s*coarse)\s*\)/g,'(max-width:0px)');
 function liveSource(raw){
+  raw=inlineZip(raw);
   raw=raw.replace(/<style\b[^>]*>[\s\S]*?<\/style>/gi,asMouse);
   const tag='<script>('+liveAgent.toString()+')()<\/script>';
   return /<head[^>]*>/i.test(raw)?raw.replace(/<head[^>]*>/i,m=>m+tag):tag+raw;
@@ -1597,6 +1661,12 @@ function aiCfg(){const p=$('aiProv').value;
     try{const p=document.createElement('canvas');p.width=p.height=64;p.getContext('2d').fillRect(8,8,48,48);await aiTest(c,p.toDataURL('image/jpeg').split(',')[1]);$('aimsg').textContent='It works: '+PROVIDERS[c.provider].label+' answered using '+c.model+'.'}catch(e){$('aimsg').textContent='Did not work: '+e.message}
     $('aiTestBtn').disabled=false};
 })();
+$('zip').onchange=async()=>{
+  const f=$('zip').files[0];if(!f)return;$('zmsg').textContent='Opening the zip…';
+  try{const r=await loadZip(f);$('src').value=r.html;$('base').value='';SITE.raw='';
+    $('zmsg').textContent=`Loaded ${r.page} with ${r.pictures} image or font file(s). Press Record.`}
+  catch(e){$('zmsg').textContent='Could not open the zip: '+e.message}
+};
 $('assets').onchange=async()=>{
   $('amsg').textContent='Reading files…';
   try{const n=await pickFiles([...$('assets').files]);$('amsg').textContent=n?n+' file(s) ready.':''}
@@ -1685,7 +1755,7 @@ $('go').onclick=async()=>{
   // Prefer WebM on Android/WebView — MP4 frequently produces incomplete files there
   const preferWebm = /Android/i.test(navigator.userAgent) || !!window.VSVid;
   const candidates = preferWebm
-    ? ['video/webm;codecs=vp9,opus','video/webm','video/mp4','video/mp4;codecs=avc1.42E028,mp4a.40.2']
+    ? ['video/webm;codecs=vp8,opus','video/webm;codecs=vp9,opus','video/webm','video/mp4','video/mp4;codecs=avc1.42E028,mp4a.40.2']
     : ['video/mp4;codecs=avc1.42E028,mp4a.40.2','video/mp4','video/webm;codecs=vp9,opus','video/webm'];
   const mime = candidates.find(m => MediaRecorder.isTypeSupported(m)) || 'video/webm';
   ext = mime.includes('mp4') ? 'mp4' : 'webm';
@@ -1694,8 +1764,12 @@ $('go').onclick=async()=>{
   rec.onstop=()=>{POST=false;PS=0;LIVE.on=false;liveStop();blob=new Blob(chunks,{type:mime});$('go').disabled=false;$('stop').disabled=true;$('save').disabled=false;$('pbar').style.width='100%';window.VSVid&&VSVid.recording(false);$('msg').textContent='Done. Tap Save video.';ac.close()};
   present(steps[0],0,mode);rec.start(1000);
   const t0=performance.now();let i=0,end=steps[0].d,lastClick=0,logoStart=0;
-  let lag=0,lastPrev=-1;
-  (function frame(){
+  let lag=0,lastPrev=-1,lastDraw=0;
+  const next=()=>{if(document.hidden)setTimeout(frame,33);else requestAnimationFrame(frame)};
+  function frame(){
+    const now=performance.now();
+    if(now-lastDraw<31&&!stopNow){next();return}          // the video is 30 frames a second: drawing more is wasted work
+    lastDraw=now;
     let t=(performance.now()-t0)/1000-lag;
     if(stopNow){rec.stop();return}
     if(t<total+sd.total){
@@ -1714,8 +1788,9 @@ $('go').onclick=async()=>{
       box(0,0,V.W,V.H,'#000');g.drawImage(logo,(V.W-w*k)/2,(V.H-h*k)/2,w*k,h*k);
       if(logo.play?logo.ended:t-logoStart>3){URL.revokeObjectURL(url);rec.stop();return}
     }else{rec.stop();return}
-    if(document.hidden)setTimeout(frame,33);else requestAnimationFrame(frame);
-  })();
+    next();
+  }
+  frame();
 };
 $('save').onclick=async()=>{
   const name='coding-video.'+ext;
